@@ -1,0 +1,62 @@
+name: Build Windows app
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Build ICMBrahzzer.exe
+        run: >
+          pyinstaller --noconfirm --onefile --windowed
+          --name ICMBrahzzer
+          --icon assets/icon.ico
+          --add-data "assets;assets"
+          run_icmbrahzzer.py
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ICMBrahzzer-windows
+          path: dist/ICMBrahzzer.exe
+
+      - name: Publish "latest" download
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest dist/ICMBrahzzer.exe \
+            --title "Latest build (${GITHUB_SHA::7})" \
+            --notes "Automatic Windows build of the newest code on main (commit ${GITHUB_SHA::7})." \
+            --prerelease --target "$GITHUB_SHA"
+
+      - name: Publish version release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/ICMBrahzzer.exe \
+            --title "ICMBrahzzer $GITHUB_REF_NAME" --generate-notes
