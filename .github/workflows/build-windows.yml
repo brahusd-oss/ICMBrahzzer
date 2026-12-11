@@ -23,6 +23,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt
 
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build the solver engine (C, MSVC)
+        run: python -m icmbrahzzer.solver.engine
+
       - name: Run tests
         run: python -m pytest -q
 
@@ -32,6 +38,8 @@ jobs:
           --name ICMBrahzzer
           --icon assets/icon.ico
           --add-data "assets;assets"
+          --add-data "icmbrahzzer/solver/data;icmbrahzzer/solver/data"
+          --add-binary "icmbrahzzer/solver/icmb_engine.dll;icmbrahzzer/solver"
           run_icmbrahzzer.py
 
       - name: Build folder version (fast startup) and zip it
@@ -41,6 +49,8 @@ jobs:
             --name ICMBrahzzer `
             --icon assets/icon.ico `
             --add-data "assets;assets" `
+            --add-data "icmbrahzzer/solver/data;icmbrahzzer/solver/data" `
+            --add-binary "icmbrahzzer/solver/icmb_engine.dll;icmbrahzzer/solver" `
             --distpath dist_folder --workpath build_folder `
             run_icmbrahzzer.py
           Compress-Archive -Path dist_folder/ICMBrahzzer -DestinationPath dist/ICMBrahzzer-windows.zip -CompressionLevel Optimal

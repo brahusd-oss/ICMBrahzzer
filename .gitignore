@@ -7,3 +7,12 @@ dist/
 .venv/
 venv/
 *.icmb
+build_folder/
+dist_folder/
+*.so
+*.dll
+*.dylib
+*.lib
+*.exp
+*.obj
+*.o

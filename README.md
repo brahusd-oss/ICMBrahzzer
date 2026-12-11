@@ -1,12 +1,12 @@
 # ICMBrahzzer
 
-ICM calculator and (soon) solver for No-Limit Hold'em tournaments, in the style of HRC. Personal project by Brah Studios.
+ICM calculator and preflop solver for No-Limit Hold'em tournaments, in the style of HoldemResources (HRC) and ICMizer. Personal project by Brah Studios.
 
 ## Download
 
 Every push to `main` builds a Windows app automatically. Go to the repo's **Releases** page and open **Latest build**. Download `ICMBrahzzer-windows.zip`, unzip it, and run `ICMBrahzzer.exe` inside the folder (opens fastest). A single-file `ICMBrahzzer.exe` is also there; it opens more slowly because it unpacks itself each launch. Windows SmartScreen may warn about an unknown publisher. Click **More info → Run anyway**.
 
-## What it does (v0.2)
+## What it does (v0.3)
 
 - **ICM $EV** for every player at the table (exact Malmuth-Harville up to 14 players left).
 - **Big fields** (bubble, near bubble, two tables left, % of pool left). Every player still in the tournament is included. Players not at your table are either generated from the average stack or entered one by one. Monte Carlo ICM handles hundreds or thousands of players.
@@ -16,12 +16,24 @@ Every push to `main` builds a Windows app automatically. Go to the repo's **Rele
 - Save and open spots (`.icmb` files).
 - Plain, lightweight Windows interface (Tkinter, which ships with Python), so the download stays small.
 
+### Preflop solver (new in v0.3)
+
+- **Every action**: fold, check, open limp / SB complete, overlimp, open raises with as many sizes as you like (per position), iso-raises over limpers (base + per limper), limp-call / limp-raise / limp-shove, 3-bets (separate in- and out-of-position sizes, plus extra per cold caller), 4-bets and beyond, shoves at every node, calls of all-ins, incomplete all-ins that do not reopen the betting, side pots and antes (BB ante or every player).
+- **Tree presets**: Push / fold, Push / fold + SB limp, Min-raise / shove, Standard (open, 3-bet, shove), Deep (open, 3-bet, 4-bet), or fully custom. Raises that commit too much of a stack turn into all-ins (threshold adjustable), and you can cap sized raises and how many players may flat into one pot.
+- **Range calculation**: 13×13 grid per node with each hand's action mix (bar height = how much of that hand is still in the player's range). Click through the action line like HRC. Range % and combos per action, and range text you can copy (`AA, AKs, AQo:55%`).
+- **EVs**: the $EV (ICM) or bb EV (chip EV) of every action for every hand, the EV of the solver's mix, and the **EV loss** of each mistake. Heat maps for EV and EV loss.
+- **Node locking**: paint hands and frequencies on the grid, lock "top X%" of hands to an action, or make a player tighter / looser than the solution by a percentage (the hands closest to indifferent change first). Re-solve and everyone else adapts to the tendency. Locks are saved in `.icmb` files.
+- **Postflop models** (when a pot is not all-in): equity realisation (editable in/out of position factors per hand category), raw equity (check down) or all-in on the flop.
+- **Models**: ICM $EV (exact for up to 13 players left, Monte Carlo with common random numbers for big fields) or chip EV.
+- **Accuracy**: Nash distance (the most any player could gain by deviating, % of the prize pool) is shown while solving; heads-up push/fold matches the published Nash charts (10bb: shove 58%, call 37%).
+- **Speed**: C engine, multi-threaded over all CPU cores.
+
 ## Roadmap
 
 1. ~~ICM core, big-field ICM, bubble factors, Windows app~~ (v0.2: switched from Qt to Tkinter for a smaller download)
-2. Push/fold Nash ranges (HU to 9-handed) with a 13×13 range grid, in a C++ engine.
-3. Full preflop solver: raise sizes, multiway Monte Carlo, card bunching, equity realization postflop.
-4. Future Game Simulation (FGS), PKO bounties, hand history import, trainer/quiz mode.
+2. ~~Push/fold Nash ranges (HU to 9-handed) with a 13×13 range grid, in a C engine~~ (v0.3)
+3. ~~Full preflop solver: raise sizes, multiway Monte Carlo, equity realisation postflop, node locking~~ (v0.3)
+4. Card bunching, Future Game Simulation (FGS), PKO bounties, hand history import, trainer/quiz mode.
 
 ## Run from source
 
@@ -29,6 +41,7 @@ Every push to `main` builds a Windows app automatically. Go to the repo's **Rele
 pip install -r requirements.txt
 python -m icmbrahzzer            # the app
 python -m icmbrahzzer.cli --stacks 50 30 20 --payouts 50 30 20 --bf   # bare-bones CLI
+python -m icmbrahzzer.solver.engine   # compile the C solver engine (needs a C compiler; done automatically on first use)
 python -m pytest                 # tests (needs requirements-dev.txt)
 ```
 
@@ -37,3 +50,11 @@ python -m pytest                 # tests (needs requirements-dev.txt)
 - **Exact ICM**: dynamic programming over the sets of players already placed, about `2^n · n` steps.
 - **Monte Carlo ICM**: each player gets a random exponential "finishing time" with rate equal to their stack. Sorting the times gives a finishing order with exactly the Malmuth-Harville probabilities. Draws are seeded and reused between scenarios ("common random numbers"), so bubble factors, which are differences of equities, carry very little noise.
 - **Bubble factor** = equity lost when losing an all-in ÷ equity gained when winning it (effective stack, no dead money). **Risk premium** = BF/(1+BF) − 50%.
+
+### The preflop solver
+
+- **Algorithm**: Discounted CFR (α = 1.5, β = 0, γ = 2) over the 169 starting-hand classes, every player updated each iteration. The reported strategy is the weighted average. With 3+ players CFR has no Nash guarantee, so the app reports the Nash distance (each player's best-response gain against the others' solved strategies) so you can see how close it is.
+- **Card removal**: exact against the hero's hand for every opponent's range (blockers), including folded players.
+- **Showdowns**: heads-up all-ins use a 169×169 win/tie table (`tools/gen_equity.py`, 200k boards per hand pair). Pots with 3+ players are sampled with Monte Carlo over a fixed pool of 4,096 boards, with exact side pots.
+- **ICM**: every outcome of every terminal (who wins which pot) is valued with ICM once, before solving.
+- **Equity realisation**: in a pot that is not all-in, each player's share is equity × ER factor (in or out of position, by hand category), normalised. These factors are simple editable approximations, not HRC's own postflop model.

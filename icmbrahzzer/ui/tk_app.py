@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import queue
 import re
@@ -266,6 +267,8 @@ class App:
         tl = tk.Menu(m, tearoff=False)
         tl.add_command(label="Calculate", accelerator="F5", command=self.calculate)
         tl.add_command(label="Generate payouts...", command=self.payout_dialog)
+        tl.add_separator()
+        tl.add_command(label="Preflop solver", command=lambda: self.notebook.select(self.solver_tab))
         m.add_cascade(label="Tools", menu=tl)
         hp = tk.Menu(m, tearoff=False)
         hp.add_command(label="How to read the results", command=self.show_help)
@@ -446,6 +449,12 @@ class App:
         nb.add(tab, text="Table")
         self.table_view = TableView(tab)
         self.table_view.pack(fill="both", expand=True)
+
+        from .solver_tab import SolverTab
+
+        self.solver_tab = SolverTab(nb, self)
+        nb.add(self.solver_tab, text="Preflop solver")
+        self.notebook = nb
 
 
     # ---------------------------------------------------------- model <-> UI
@@ -845,31 +854,38 @@ class App:
         self.path = None
         self.root.title(APP)
         self.load_model_into_ui()
+        self.solver_tab.from_dict(None)
 
     def load_example(self):
         self.t = example_final_table()
         self.path = None
         self.root.title(APP)
         self.load_model_into_ui()
+        self.solver_tab.from_dict(None)
 
     def open_file(self):
         fn = filedialog.askopenfilename(filetypes=FILETYPES)
         if not fn:
             return
         try:
-            self.t = Tournament.from_json(Path(fn).read_text(encoding="utf-8"))
+            text = Path(fn).read_text(encoding="utf-8")
+            self.t = Tournament.from_json(text)
+            solver = json.loads(text).get("solver")
         except Exception as exc:
             messagebox.showwarning(APP, f"Couldn't open the file:\n{exc}")
             return
         self.path = Path(fn)
         self.root.title(f"{APP} - {self.path.name}")
         self.load_model_into_ui()
+        self.solver_tab.from_dict(solver)
 
     def save_file(self):
         if self.path is None:
             return self.save_file_as()
         self.on_setup_changed()
-        self.path.write_text(self.t.to_json(), encoding="utf-8")
+        data = json.loads(self.t.to_json())
+        data["solver"] = self.solver_tab.to_dict()
+        self.path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         self.status(f"Saved {self.path.name}")
 
     def save_file_as(self):
@@ -892,10 +908,15 @@ class App:
             "Bubble factor: equity lost when losing an all-in for every $1 won when winning it.\n"
             "Risk premium: extra equity above 50% needed to call an all-in with no dead money.\n\n"
             "Big fields: players not at your table are generated from the average stack or entered one by one, "
-            "and Monte Carlo samples finishing orders. These spots are approximations."))
+            "and Monte Carlo samples finishing orders. These spots are approximations.\n\n"
+            "Preflop solver: builds every line of the hand from your tree settings (limps, raise sizes, "
+            "3-bets, shoves) and solves it for ICM $EV. Click an action under the grid to step into it; the "
+            "grid shows each hand's mix (bar height = share of that hand still in the range). Click a hand for "
+            "the EV of every action and how much each mistake costs. Lock opponents' tendencies on the right, "
+            "then Re-solve to see the best exploit."))
 
     def show_about(self):
-        messagebox.showinfo(f"About {APP}", f"{APP} v{__version__}\nICM calculator for NLH tournaments.\nBrah Studios")
+        messagebox.showinfo(f"About {APP}", f"{APP} v{__version__}\nICM calculator and preflop solver for NLH tournaments.\nBrah Studios")
 
 
 def run() -> int:
