@@ -1,0 +1,917 @@
+"""ICMBrahzzer desktop app (Tkinter: ships with Python, keeps the download small)."""
+
+from __future__ import annotations
+
+import math
+import queue
+import re
+import sys
+import threading
+import tkinter as tk
+import tkinter.font as tkfont
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+import numpy as np
+
+from .. import __version__
+from ..core.analysis import Analysis, analyze
+from ..core.icm import EXACT_MAX_PLAYERS
+from ..core.payouts import format_payouts, generate_payouts, parse_payouts
+from ..core.tournament import PRESETS, Player, Tournament, example_final_table, preset_players_left
+
+APP = "ICMBrahzzer"
+FILETYPES = [("ICMBrahzzer spot", "*.icmb"), ("JSON", "*.json"), ("All files", "*.*")]
+GREEN = "#13662f"
+RED = "#a8231a"
+FELT = "#3f9a1a"
+WINDOW_BG = "#f0f0f0"
+
+
+# ------------------------------------------------------------------ helpers
+
+def parse_num(text: str, bb: float = 0.0) -> float:
+    """'1,250,000' / '1.25m' / '850k' / '25bb' -> chips."""
+    t = text.strip().lower().replace(",", "").replace("$", "").replace(" ", "")
+    if not t:
+        raise ValueError("empty")
+    mult = 1.0
+    if t.endswith("bb"):
+        if bb <= 0:
+            raise ValueError("set the big blind to use bb")
+        mult, t = bb, t[:-2]
+    elif t.endswith("k"):
+        mult, t = 1e3, t[:-1]
+    elif t.endswith("m"):
+        mult, t = 1e6, t[:-1]
+    return float(t) * mult
+
+
+def fmt_num(x: float) -> str:
+    return f"{x:,.0f}" if abs(x - round(x)) < 1e-9 else f"{x:,.2f}"
+
+
+def money(x: float) -> str:
+    return f"${x:,.2f}"
+
+
+def heat(v: float, lo: float, hi: float) -> str:
+    if v is None or not np.isfinite(v):
+        return "#ff5050"
+    t = min(1.0, max(0.0, (v - lo) / (hi - lo)))
+    g = int(255 - 175 * t)
+    return f"#ff{g:02x}{g:02x}"
+
+
+class _Cancelled(Exception):
+    pass
+
+
+# ------------------------------------------------------------------ widgets
+
+class Grid(tk.Canvas):
+    """A plain table drawn on a canvas so every cell can have its own colours."""
+
+    def __init__(self, master, row_h: int = 22):
+        super().__init__(master, background="#ffffff", highlightthickness=1,
+                         highlightbackground="#8a8a8a", height=60)
+        self.row_h = row_h
+        self.headers: list[str] = []
+        self.rows: list[list[dict]] = []
+        self.weights: list[float] = []
+        self.aligns: list[str] = []
+        self.empty_text = ""
+        self.font = tkfont.nametofont("TkDefaultFont")
+        self.bold = self.font.copy()
+        self.bold.configure(weight="bold")
+        self.bind("<Configure>", lambda e: self.redraw())
+
+    def set(self, headers, rows, weights, aligns, empty_text=""):
+        self.headers, self.rows, self.weights, self.aligns = headers, rows, weights, aligns
+        self.empty_text = empty_text
+        n = max(len(rows), 1)
+        self.configure(height=self.row_h * (n + 1) + 2)
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        w = max(self.winfo_width(), 50)
+        if not self.headers:
+            return
+        tot = sum(self.weights)
+        xs = [0.0]
+        for wt in self.weights:
+            xs.append(xs[-1] + w * wt / tot)
+        rh = self.row_h
+        self.create_rectangle(0, 0, w, rh, fill="#f0f0f0", outline="")
+        self.create_line(0, rh, w, rh, fill="#b9b9b9")
+        for c, h in enumerate(self.headers):
+            self._text(xs[c], xs[c + 1], 0, h, self.aligns[c], "#1e1e1e", self.font)
+            if c:
+                self.create_line(xs[c], 0, xs[c], rh, fill="#d0d0d0")
+        if not self.rows and self.empty_text:
+            self.create_text(w / 2, rh * 1.5, text=self.empty_text, fill="#777777", font=self.font)
+        for r, row in enumerate(self.rows):
+            y = rh * (r + 1)
+            for c, cell in enumerate(row):
+                if cell.get("bg"):
+                    self.create_rectangle(xs[c] + 1, y + 1, xs[c + 1] - 1, y + rh - 1, fill=cell["bg"], outline="")
+                self._text(xs[c], xs[c + 1], y, cell.get("text", ""), cell.get("align", self.aligns[c]),
+                           cell.get("fg", "#1e1e1e"), self.bold if cell.get("bold") else self.font)
+            self.create_line(0, y + rh, w, y + rh, fill="#ececec")
+
+    def _text(self, x0, x1, y, text, align, fg, font):
+        cy = y + self.row_h / 2
+        if align == "e":
+            self.create_text(x1 - 6, cy, text=text, anchor="e", fill=fg, font=font)
+        elif align == "w":
+            self.create_text(x0 + 6, cy, text=text, anchor="w", fill=fg, font=font)
+        else:
+            self.create_text((x0 + x1) / 2, cy, text=text, fill=fg, font=font)
+
+
+class TableView(tk.Canvas):
+    """Oval poker table with a box per seat."""
+
+    def __init__(self, master):
+        super().__init__(master, background="#ffffff", highlightthickness=0)
+        self.seats: list[dict] = []
+        self.button = 0
+        self.center = ""
+        self.font = tkfont.nametofont("TkDefaultFont")
+        self.bold = self.font.copy()
+        self.bold.configure(weight="bold")
+        self.bind("<Configure>", lambda e: self.redraw())
+
+    def set(self, seats, button, center):
+        self.seats, self.button, self.center = seats, button, center
+        self.redraw()
+
+    def redraw(self):
+        self.delete("all")
+        w, h = max(self.winfo_width(), 200), max(self.winfo_height(), 200)
+        bw, bh = 116, 54
+        cx, cy = w / 2, h / 2
+        srx = max((w - bw) / 2 - 8, 80)
+        sry = max(min((h - bh) / 2 - 8, srx * 0.75), 60)
+        rx, ry = srx * 0.78, min(srx * 0.78 * 0.55, sry * 0.70)
+        self.create_oval(cx - rx - 7, cy - ry - 7, cx + rx + 7, cy + ry + 7, fill="#c8c8c8", outline="")
+        self.create_oval(cx - rx, cy - ry, cx + rx, cy + ry, fill=FELT, outline="")
+        if self.center:
+            self.create_text(cx, cy, text=self.center, fill="white", font=self.font, justify="center")
+        n = len(self.seats)
+        for i, s in enumerate(self.seats):
+            ang = math.pi / 2 + 2 * math.pi * i / max(n, 1)
+            sx, sy = cx + srx * math.cos(ang), cy + sry * math.sin(ang)
+            x0 = min(max(sx - bw / 2, 4), w - bw - 4)
+            y0 = min(max(sy - bh / 2, 4), h - bh - 4)
+            self.create_rectangle(x0, y0, x0 + bw, y0 + bh, fill="#ffffff", outline="#7a7a7a")
+            self.create_text(x0 + bw / 2, y0 + 10, text=f"{s['pos']}  {s['name']}", font=self.bold)
+            self.create_text(x0 + bw / 2, y0 + 27, text=f"{s['bb']:.2f}bb", font=self.font)
+            if s.get("ev") is not None:
+                col = GREEN if s.get("diff", 0) >= 0 else RED
+                self.create_text(x0 + bw / 2, y0 + 44, text=money(s["ev"]), fill=col, font=self.font)
+            if i == self.button:
+                dx = cx + (rx - 18) * math.cos(ang + 0.25)
+                dy = cy + (ry - 14) * math.sin(ang + 0.25)
+                self.create_oval(dx - 9, dy - 9, dx + 9, dy + 9, fill="#ffffff", outline="#b35a00", width=2)
+                self.create_text(dx, dy, text="D", fill="#b35a00", font=self.bold)
+
+
+class ScrollFrame(ttk.Frame):
+    """A vertically scrolling frame for the settings column."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.canvas = tk.Canvas(self, highlightthickness=0, background=WINDOW_BG, width=400)
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.inner = ttk.Frame(self.canvas)
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.bar.pack(side="right", fill="y")
+        self.bind_all("<MouseWheel>", self._wheel, add="+")
+        self.bind_all("<Button-4>", lambda e: self._scroll(-1), add="+")
+        self.bind_all("<Button-5>", lambda e: self._scroll(1), add="+")
+
+    def _over(self):
+        w = self.winfo_containing(*self.winfo_pointerxy())
+        while w is not None:
+            if w is self:
+                return True
+            w = w.master
+        return False
+
+    def _wheel(self, e):
+        if self._over():
+            self._scroll(-1 if e.delta > 0 else 1)
+
+    def _scroll(self, d):
+        if self._over():
+            self.canvas.yview_scroll(d * 3, "units")
+
+
+# ------------------------------------------------------------------ main app
+
+class App:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        root.title(APP)
+        root.geometry("1280x820")
+        root.minsize(980, 620)
+        self.t: Tournament = example_final_table()
+        self.path: Path | None = None
+        self.analysis: Analysis | None = None
+        self.job_id = 0
+        self.job_flag: dict | None = None
+        self.q: queue.Queue = queue.Queue()
+        self._loading = False
+        self._calc_after = None
+        self._text_after = None
+        self._style()
+        self._menu()
+        self._layout()
+        self.load_model_into_ui()
+        root.after(50, self._poll)
+
+    # ---------------------------------------------------------- look
+    def _style(self):
+        st = ttk.Style(self.root)
+        if sys.platform == "win32" and "vista" in st.theme_names():
+            st.theme_use("vista")
+        elif "clam" in st.theme_names():
+            st.theme_use("clam")
+        base = tkfont.nametofont("TkDefaultFont")
+        base.configure(family="Segoe UI" if sys.platform == "win32" else base.cget("family"), size=9)
+        tkfont.nametofont("TkTextFont").configure(family=base.cget("family"), size=9)
+        self.root.configure(background=WINDOW_BG)
+        st.configure("Hint.TLabel", foreground="#555555")
+        st.configure("Error.TLabel", foreground=RED)
+        st.configure("Big.TButton", padding=(10, 4))
+
+    def _menu(self):
+        m = tk.Menu(self.root)
+        f = tk.Menu(m, tearoff=False)
+        f.add_command(label="New spot", accelerator="Ctrl+N", command=self.new_spot)
+        f.add_command(label="Load sample final table", command=self.load_example)
+        f.add_separator()
+        f.add_command(label="Open...", accelerator="Ctrl+O", command=self.open_file)
+        f.add_command(label="Save", accelerator="Ctrl+S", command=self.save_file)
+        f.add_command(label="Save as...", command=self.save_file_as)
+        f.add_separator()
+        f.add_command(label="Exit", command=self.root.destroy)
+        m.add_cascade(label="File", menu=f)
+        tl = tk.Menu(m, tearoff=False)
+        tl.add_command(label="Calculate", accelerator="F5", command=self.calculate)
+        tl.add_command(label="Generate payouts...", command=self.payout_dialog)
+        m.add_cascade(label="Tools", menu=tl)
+        hp = tk.Menu(m, tearoff=False)
+        hp.add_command(label="How to read the results", command=self.show_help)
+        hp.add_command(label=f"About {APP}", command=self.show_about)
+        m.add_cascade(label="Help", menu=hp)
+        self.root.configure(menu=m)
+        self.root.bind("<F5>", lambda e: self.calculate())
+        self.root.bind("<Control-n>", lambda e: self.new_spot())
+        self.root.bind("<Control-o>", lambda e: self.open_file())
+        self.root.bind("<Control-s>", lambda e: self.save_file())
+
+    def _entry(self, parent, row, label, var, width=16, extra=None):
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=2)
+        e = ttk.Entry(parent, textvariable=var, width=width)
+        e.grid(row=row, column=1, sticky="ew", pady=2)
+        e.bind("<Return>", self.on_setup_changed)
+        e.bind("<FocusOut>", self.on_setup_changed)
+        if extra is not None:
+            extra.grid(row=row, column=2, sticky="w", padx=(6, 0))
+        return e
+
+    def _text(self, parent, height):
+        t = tk.Text(parent, height=height, width=30, font=("Consolas", 9) if sys.platform == "win32" else "TkFixedFont",
+                    relief="solid", borderwidth=1, wrap="none", undo=True)
+        t.bind("<KeyRelease>", self._text_changed)
+        t.bind("<FocusOut>", self.on_setup_changed)
+        return t
+
+    def _layout(self):
+        # ---- status bar (packed first so it always stays visible)
+        sb = ttk.Frame(self.root, padding=(8, 3))
+        sb.pack(side="bottom", fill="x")
+        self.l_status = ttk.Label(sb, text="Ready")
+        self.l_status.pack(side="left", fill="x", expand=True)
+        ttk.Label(sb, text=f"v{__version__}").pack(side="right")
+        self.progress = ttk.Progressbar(sb, length=200, maximum=1000)
+
+        pw = ttk.PanedWindow(self.root, orient="horizontal")
+        pw.pack(fill="both", expand=True, padx=8, pady=(8, 0))
+
+        # ---- left column
+        left = ttk.Frame(pw)
+        pw.add(left, weight=0)
+        sf = ScrollFrame(left)
+        sf.pack(fill="both", expand=True)
+        col = sf.inner
+        col.columnconfigure(0, weight=1)
+        V = tk.StringVar
+        self.v = {k: V() for k in ("entrants", "left", "pool", "sb", "bb", "ante", "button", "preset",
+                                    "table_size", "reentries", "start", "chips", "buyin", "fmode", "fmin", "fmax")}
+        self.v_pool_auto = tk.BooleanVar(value=True)
+        self.v_chips_auto = tk.BooleanVar(value=True)
+
+        lf = ttk.LabelFrame(col, text="Tournament", padding=(10, 6))
+        lf.grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
+        lf.columnconfigure(1, weight=1)
+        self._entry(lf, 0, "Entrants", self.v["entrants"])
+        self._entry(lf, 1, "Players left", self.v["left"])
+        self.e_pool = self._entry(lf, 2, "Prize pool $", self.v["pool"],
+                                  extra=ttk.Checkbutton(lf, text="Auto", variable=self.v_pool_auto,
+                                                        command=self.on_setup_changed))
+        self._entry(lf, 3, "Small blind", self.v["sb"])
+        self._entry(lf, 4, "Big blind", self.v["bb"])
+        self._entry(lf, 5, "BB ante", self.v["ante"])
+        self._entry(lf, 6, "Button seat", self.v["button"])
+        ttk.Label(lf, text="Preset").grid(row=7, column=0, sticky="w", pady=2)
+        pr = ttk.Frame(lf)
+        pr.grid(row=7, column=1, columnspan=2, sticky="ew")
+        self.cb_preset = ttk.Combobox(pr, textvariable=self.v["preset"], values=PRESETS, state="readonly", width=15)
+        self.cb_preset.pack(side="left", fill="x", expand=True)
+        ttk.Label(pr, text=" Table").pack(side="left")
+        ttk.Spinbox(pr, from_=2, to=9, width=3, textvariable=self.v["table_size"]).pack(side="left", padx=(4, 4))
+        ttk.Button(pr, text="Apply", command=self.apply_preset).pack(side="left")
+        self.l_situation = ttk.Label(lf, style="Hint.TLabel", wraplength=300, justify="left")
+        self.l_situation.grid(row=8, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        lf = ttk.LabelFrame(col, text="Stacks (seat order, one per line)", padding=(10, 6))
+        lf.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
+        lf.columnconfigure(0, weight=1)
+        self.tx_stacks = self._text(lf, 9)
+        self.tx_stacks.grid(row=0, column=0, sticky="ew")
+        ttk.Label(lf, text="1250000, 1.25m, 850k or 25bb. Put a name first if you like: Hero 1.2m",
+                  style="Hint.TLabel", wraplength=300).grid(row=1, column=0, sticky="w", pady=(4, 0))
+
+        lf = ttk.LabelFrame(col, text="Payouts", padding=(10, 6))
+        lf.grid(row=2, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
+        lf.columnconfigure(0, weight=1)
+        self.tx_pay = self._text(lf, 6)
+        self.tx_pay.grid(row=0, column=0, sticky="ew")
+        ttk.Label(lf, text="“1: 18000”, “10-12: 1467.30”, “3: 6%” or a plain list.",
+                  style="Hint.TLabel", wraplength=300).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Button(lf, text="Generate typical structure...", command=self.payout_dialog).grid(
+            row=2, column=0, sticky="w", pady=(4, 0))
+        self.l_payouts = ttk.Label(lf, style="Hint.TLabel", wraplength=300, justify="left")
+        self.l_payouts.grid(row=3, column=0, sticky="w", pady=(4, 0))
+
+        lf = ttk.LabelFrame(col, text="More settings", padding=(10, 6))
+        lf.grid(row=3, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
+        lf.columnconfigure(1, weight=1)
+        self._entry(lf, 0, "Re-entries", self.v["reentries"])
+        self._entry(lf, 1, "Starting stack", self.v["start"])
+        self.e_chips = self._entry(lf, 2, "Total chips", self.v["chips"],
+                                   extra=ttk.Checkbutton(lf, text="Auto", variable=self.v_chips_auto,
+                                                         command=self.on_setup_changed))
+        self._entry(lf, 3, "Buy-in $ (to pool)", self.v["buyin"])
+
+        lf = ttk.LabelFrame(col, text="Rest of the field (players not at this table)", padding=(10, 6))
+        lf.grid(row=4, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
+        lf.columnconfigure(1, weight=1)
+        ttk.Label(lf, text="Mode").grid(row=0, column=0, sticky="w", pady=2)
+        self.cb_fmode = ttk.Combobox(lf, textvariable=self.v["fmode"], state="readonly",
+                                     values=["Generate from average stack", "Enter every stack"])
+        self.cb_fmode.grid(row=0, column=1, columnspan=2, sticky="ew", pady=2)
+        self.cb_fmode.bind("<<ComboboxSelected>>", self.on_setup_changed)
+        self.e_fmin = self._entry(lf, 1, "Smallest stack", self.v["fmin"], extra=ttk.Label(lf, text="blank = auto"))
+        self.e_fmax = self._entry(lf, 2, "Biggest stack", self.v["fmax"], extra=ttk.Label(lf, text="blank = auto"))
+        ttk.Label(lf, text="Every stack").grid(row=3, column=0, sticky="nw", pady=2)
+        self.tx_field = self._text(lf, 4)
+        self.tx_field.grid(row=3, column=1, columnspan=2, sticky="ew", pady=2)
+        self.l_field = ttk.Label(lf, style="Hint.TLabel", wraplength=300, justify="left")
+        self.l_field.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        bt = ttk.Frame(left)
+        bt.pack(fill="x", pady=(6, 0))
+        ttk.Button(bt, text="Calculate (F5)", style="Big.TButton", command=self.calculate).pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(bt, text="Open...", command=self.open_file).pack(side="left", padx=(6, 0))
+        ttk.Button(bt, text="Save...", command=self.save_file).pack(side="left", padx=(6, 6))
+
+        # ---- right side
+        right = ttk.Frame(pw)
+        pw.add(right, weight=1)
+        top = ttk.Frame(right)
+        top.pack(fill="x", pady=(0, 6))
+        self.v_method = tk.StringVar(value="Auto")
+        self.v_trials = tk.StringVar(value="200000")
+        self.v_bftrials = tk.StringVar(value="60000")
+        self.v_pressure = tk.BooleanVar(value=True)
+        self.v_auto = tk.BooleanVar(value=True)
+        ttk.Label(top, text="Engine").pack(side="left")
+        cb = ttk.Combobox(top, textvariable=self.v_method, values=["Auto", "Exact", "Monte Carlo"],
+                          state="readonly", width=12)
+        cb.pack(side="left", padx=(4, 12))
+        cb.bind("<<ComboboxSelected>>", self.on_setup_changed)
+        ttk.Label(top, text="Trials").pack(side="left")
+        ttk.Entry(top, textvariable=self.v_trials, width=10).pack(side="left", padx=(4, 12))
+        ttk.Label(top, text="BF trials").pack(side="left")
+        ttk.Entry(top, textvariable=self.v_bftrials, width=9).pack(side="left", padx=(4, 12))
+        ttk.Checkbutton(top, text="Bubble factors", variable=self.v_pressure,
+                        command=self.on_setup_changed).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(top, text="Auto-calculate", variable=self.v_auto).pack(side="left")
+
+        nb = ttk.Notebook(right)
+        nb.pack(fill="both", expand=True)
+        tab = ttk.Frame(nb, padding=8)
+        nb.add(tab, text="Equity")
+        self.l_summary = ttk.Label(tab, text="", wraplength=800)
+        self.l_summary.pack(anchor="w", pady=(0, 6))
+        self.g_equity = Grid(tab)
+        self.g_equity.pack(fill="x")
+        lf = ttk.LabelFrame(tab, text="Bubble factors (row = hero, column = villain)", padding=(8, 6))
+        lf.pack(fill="x", pady=(10, 0))
+        self.g_bf = Grid(lf)
+        self.g_bf.pack(fill="x")
+        ttk.Label(lf, text="Equity lost when losing an all-in of the smaller stack (no dead money) for every $1 "
+                           "gained when winning it. 1.00 = no ICM pressure.",
+                  style="Hint.TLabel", wraplength=800).pack(anchor="w", pady=(4, 0))
+
+        tab = ttk.Frame(nb, padding=8)
+        nb.add(tab, text="Risk premium")
+        ttk.Label(tab, text="Extra equity above 50% hero needs to call an all-in of the smaller stack "
+                            "with no dead money (row = hero, column = villain).",
+                  style="Hint.TLabel", wraplength=800).pack(anchor="w", pady=(0, 6))
+        self.g_rp = Grid(tab)
+        self.g_rp.pack(fill="x")
+
+        tab = ttk.Frame(nb, padding=8)
+        nb.add(tab, text="Table")
+        self.table_view = TableView(tab)
+        self.table_view.pack(fill="both", expand=True)
+
+
+    # ---------------------------------------------------------- model <-> UI
+    def load_model_into_ui(self):
+        t = self.t
+        self._loading = True
+        try:
+            v = self.v
+            v["entrants"].set(fmt_num(t.entrants))
+            v["left"].set(fmt_num(t.players_left))
+            self.v_pool_auto.set(not t.prize_pool_override)
+            v["pool"].set(fmt_num(t.prize_pool))
+            v["sb"].set(fmt_num(t.sb))
+            v["bb"].set(fmt_num(t.bb))
+            v["ante"].set(fmt_num(t.ante))
+            v["button"].set(str(t.button % max(len(t.table), 1) + 1))
+            if not v["preset"].get():
+                v["preset"].set(PRESETS[0])
+            if not v["table_size"].get():
+                v["table_size"].set("9")
+            v["reentries"].set(fmt_num(t.reentries))
+            v["start"].set(fmt_num(t.starting_stack))
+            self.v_chips_auto.set(not t.total_chips_override)
+            v["chips"].set(fmt_num(t.total_chips))
+            v["buyin"].set(fmt_num(t.buy_in))
+            v["fmode"].set("Enter every stack" if t.field_mode == "explicit" else "Generate from average stack")
+            v["fmin"].set(fmt_num(t.field_min) if t.field_min else "")
+            v["fmax"].set(fmt_num(t.field_max) if t.field_max else "")
+            lines = []
+            for i, p in enumerate(t.table):
+                stack = fmt_num(p.stack).replace(",", "")
+                lines.append(stack if p.name == f"Player {i + 1}" else f"{p.name} {stack}")
+            self._set_text(self.tx_stacks, "\n".join(lines))
+            self._set_text(self.tx_pay, format_payouts(t.payouts))
+            self._set_text(self.tx_field, "\n".join(fmt_num(x).replace(",", "") for x in t.field_explicit))
+        finally:
+            self._loading = False
+        self.model_changed()
+
+    @staticmethod
+    def _set_text(w: tk.Text, s: str):
+        w.delete("1.0", "end")
+        w.insert("1.0", s)
+        w.edit_modified(False)
+
+    def _text_changed(self, _e=None):
+        if self._text_after:
+            self.root.after_cancel(self._text_after)
+        self._text_after = self.root.after(500, self.on_setup_changed)
+
+    def on_setup_changed(self, *_):
+        if self._loading:
+            return
+        t = self.t
+        v = self.v
+        errs = []
+        before = t.to_json()
+
+        def num(key, label, cast=float, allow_blank=False, bb=0.0):
+            s = v[key].get()
+            if allow_blank and not s.strip():
+                return None
+            try:
+                return cast(parse_num(s, bb))
+            except ValueError:
+                errs.append(f"{label}: “{s}” isn't a number")
+                return None
+
+        for key, label, attr, cast in (("entrants", "Entrants", "entrants", int), ("left", "Players left", "players_left", int),
+                                       ("sb", "Small blind", "sb", float), ("bb", "Big blind", "bb", float),
+                                       ("ante", "BB ante", "ante", float), ("reentries", "Re-entries", "reentries", int),
+                                       ("start", "Starting stack", "starting_stack", float),
+                                       ("buyin", "Buy-in", "buy_in", float)):
+            x = num(key, label, cast)
+            if x is not None:
+                setattr(t, attr, max(x, 0))
+        t.entrants = max(t.entrants, 2)
+        t.players_left = max(t.players_left, 2)
+        t.prize_pool_override = None if self.v_pool_auto.get() else num("pool", "Prize pool")
+        t.total_chips_override = None if self.v_chips_auto.get() else num("chips", "Total chips")
+        t.field_mode = "explicit" if v["fmode"].get() == "Enter every stack" else "generated"
+        t.field_min = num("fmin", "Smallest stack", allow_blank=True)
+        t.field_max = num("fmax", "Biggest stack", allow_blank=True)
+
+        # stacks
+        players = []
+        for ln in self.tx_stacks.get("1.0", "end").splitlines():
+            toks = ln.replace(";", " ").split()
+            if not toks:
+                continue
+            try:
+                vals = [parse_num(x, t.bb) for x in toks]
+                players += [Player(f"Player {len(players) + 1}", x) for x in vals]
+                continue
+            except ValueError:
+                pass
+            try:
+                players.append(Player(" ".join(toks[:-1]), parse_num(toks[-1], t.bb)))
+            except ValueError:
+                errs.append(f"Stacks: can't read “{ln.strip()}”")
+        if len(players) > 9:
+            errs.append("A table holds at most 9 players; extra lines were ignored.")
+            players = players[:9]
+        t.table = players
+        b = num("button", "Button seat", int)
+        if b is not None and players:
+            t.button = (b - 1) % len(players)
+
+        # payouts
+        txt = self.tx_pay.get("1.0", "end").strip()
+        if txt:
+            try:
+                pays = parse_payouts(txt, t.prize_pool)
+                if pays:
+                    t.payouts = pays
+            except Exception as exc:
+                errs.append(f"Payouts: {exc}")
+
+        # explicit field
+        if t.field_mode == "explicit":
+            vals = []
+            for tok in self.tx_field.get("1.0", "end").replace(";", " ").split():
+                try:
+                    vals.append(parse_num(tok, t.bb))
+                except ValueError:
+                    errs.append(f"Rest of field: can't read “{tok}”")
+                    break
+            t.field_explicit = vals
+
+        if not errs and t.to_json() == before:
+            self._sync_derived()
+            return  # nothing changed: keep the current results
+        self._sync_derived()
+        self.model_changed(errs)
+
+    def _sync_derived(self):
+        t = self.t
+        self._loading = True
+        try:
+            if self.v_pool_auto.get():
+                self.v["pool"].set(fmt_num(t.prize_pool))
+            if self.v_chips_auto.get():
+                self.v["chips"].set(fmt_num(t.total_chips))
+            self.e_pool.state(["disabled"] if self.v_pool_auto.get() else ["!disabled"])
+            self.e_chips.state(["disabled"] if self.v_chips_auto.get() else ["!disabled"])
+            explicit = t.field_mode == "explicit"
+            for e in (self.e_fmin, self.e_fmax):
+                e.state(["disabled"] if explicit else ["!disabled"])
+            self.tx_field.configure(state="normal" if explicit else "disabled",
+                                    background="#ffffff" if explicit else "#ececec")
+        finally:
+            self._loading = False
+
+    def model_changed(self, errs=None):
+        self._sync_derived()
+        self.refresh_summaries()
+        self.analysis = None
+        self.refresh_results()
+        if errs:
+            self.status(" · ".join(errs), error=True)
+            return
+        self.schedule_calc()
+
+    def refresh_summaries(self):
+        t = self.t
+        bb = t.bb or 1
+        paid = t.paid_places
+        itm = "in the money" if t.players_left <= paid else f"{t.players_left - paid:,} from the money"
+        pool = t.prize_pool or 1
+        avg = t.total_chips / max(t.players_left, 1)
+        self.l_situation.configure(text=(
+            f"{t.players_left:,} of {t.total_entries:,} entries left · {paid:,} paid · {itm}\n"
+            f"Money still to be paid: {money(t.remaining_pool)} ({t.remaining_pool / pool * 100:.1f}% of pool)\n"
+            f"Average stack: {fmt_num(round(avg))} ({avg / bb:.1f} bb)"))
+        total = sum(t.payouts)
+        self.l_payouts.configure(text=f"{paid:,} places paid · total {money(total)} ({total / pool * 100:.1f}% of pool)")
+        if t.rest_count == 0:
+            self.l_field.configure(text="Everyone left is at this table, so no other stacks are needed.")
+        else:
+            txt = (f"{t.rest_count:,} other players · {fmt_num(round(t.rest_chips))} chips · "
+                   f"average {fmt_num(round(t.rest_average))} ({t.rest_average / bb:.1f} bb)")
+            if t.field_mode == "explicit":
+                txt += f" · {len(t.field_explicit):,} stacks entered"
+            self.l_field.configure(text=txt)
+
+    def refresh_results(self):
+        a = self.analysis
+        t = self.t
+        pos = t.positions()
+        heads = ["Pos", "Name", "Stack", "bb", "Chips %", "ICM $EV", "± (MC)", "EQ %", "Chip EV $", "ICM − chip EV"]
+        weights = [6, 12, 12, 7, 8, 11, 7, 8, 11, 12]
+        aligns = ["w", "w", "e", "e", "e", "e", "e", "e", "e", "e"]
+        labels = pos
+        if a is None:
+            rows = []
+            for i, p in enumerate(t.table):
+                rows.append([{"text": pos[i], "bold": True}, {"text": p.name}, {"text": fmt_num(p.stack)},
+                             {"text": f"{p.stack / (t.bb or 1):.2f}"}] + [{"text": ""}] * 6)
+            self.g_equity.set(heads, rows, weights, aligns)
+            self.l_summary.configure(text="")
+            self._matrix(self.g_bf, labels, None, "{:.2f}", 1.0, 2.0)
+            self._matrix(self.g_rp, labels, None, "{:.1%}", 0.0, 0.17)
+        else:
+            rows = []
+            for i in range(len(a.ev)):
+                d = a.ev[i] - a.chip_ev[i]
+                rows.append([
+                    {"text": a.positions[i], "bold": True}, {"text": a.names[i]},
+                    {"text": fmt_num(a.stacks[i])}, {"text": f"{a.stacks_bb[i]:.2f}"},
+                    {"text": f"{a.chip_pct[i]:.2f}%"}, {"text": money(a.ev[i]), "bold": True},
+                    {"text": "" if a.method == "exact" else f"±{a.ev_se[i]:.2f}"},
+                    {"text": f"{a.eq_pct[i]:.2f}%"}, {"text": money(a.chip_ev[i])},
+                    {"text": f"{'+' if d >= 0 else '−'}{money(abs(d))}", "fg": GREEN if d >= 0 else RED},
+                ])
+            self.g_equity.set(heads, rows, weights, aligns)
+            engine = "Exact ICM" if a.method == "exact" else f"Monte Carlo ICM, {a.trials:,} trials"
+            self.l_summary.configure(text=f"{engine} · {a.players_left:,} players · "
+                                          f"{money(a.remaining_pool)} left to pay · {a.seconds:.2f} s")
+            labels = a.positions if len(set(a.positions)) == len(a.positions) else a.names
+            self._matrix(self.g_bf, labels, a.bf, "{:.2f}", 1.0, 2.0)
+            self._matrix(self.g_rp, labels, a.rp, "{:.1%}", 0.0, 0.17)
+        seats = []
+        for i, p in enumerate(t.table):
+            s = {"name": p.name, "pos": pos[i], "bb": p.stack / (t.bb or 1)}
+            if a is not None and i < len(a.ev):
+                s["ev"] = float(a.ev[i])
+                s["diff"] = float(a.ev[i] - a.chip_ev[i])
+            seats.append(s)
+        center = f"{t.players_left:,} left · {money(t.remaining_pool)} to play for"
+        if t.bb:
+            center += f"\nBlinds {fmt_num(t.sb)}/{fmt_num(t.bb)}" + (f" · ante {fmt_num(t.ante)}" if t.ante else "")
+        self.table_view.set(seats, t.button % max(len(t.table), 1), center)
+
+    @staticmethod
+    def _matrix(grid: Grid, labels, m, fmt, lo, hi):
+        n = len(labels)
+        heads = [""] + list(labels)
+        rows = []
+        for i in range(n):
+            row = [{"text": labels[i], "bold": True, "bg": "#f0f0f0"}]
+            for j in range(n):
+                if i == j:
+                    row.append({"bg": "#e4e4e4"})
+                elif m is None:
+                    row.append({"text": ""})
+                else:
+                    x = m[i, j]
+                    row.append({"text": fmt.format(x) if np.isfinite(x) else "∞", "bg": heat(x, lo, hi)})
+            rows.append(row)
+        grid.set(heads, rows, [1] * (n + 1), ["center"] * (n + 1),
+                 empty_text="" if n else "Add players to see this table")
+
+    # ---------------------------------------------------------- calculation
+    def method_key(self):
+        return {"Auto": "auto", "Exact": "exact", "Monte Carlo": "montecarlo"}[self.v_method.get()]
+
+    def is_fast(self):
+        m = self.method_key()
+        return m == "exact" or (m == "auto" and self.t.players_left <= EXACT_MAX_PLAYERS)
+
+    def schedule_calc(self):
+        errs = self.t.validate()
+        if errs:
+            self.status(" ".join(errs), error=True)
+            return
+        if self.v_auto.get() and self.is_fast():
+            if self._calc_after:
+                self.root.after_cancel(self._calc_after)
+            self._calc_after = self.root.after(150, self.calculate)
+        else:
+            self.status("Inputs changed. Press Calculate (F5) to run the Monte Carlo engine.")
+
+    def calculate(self):
+        self._calc_after = None
+        errs = self.t.validate()
+        if errs:
+            self.status(" ".join(errs), error=True)
+            return
+        if self.method_key() == "exact" and self.t.players_left > EXACT_MAX_PLAYERS:
+            self.status(f"Exact ICM handles up to {EXACT_MAX_PLAYERS} players left. Use Auto or Monte Carlo.",
+                        error=True)
+            return
+        try:
+            trials = max(1000, int(parse_num(self.v_trials.get())))
+            bf_trials = max(1000, int(parse_num(self.v_bftrials.get())))
+        except ValueError:
+            self.status("Trials must be whole numbers.", error=True)
+            return
+        if self.job_flag is not None:
+            self.job_flag["cancel"] = True
+        self.job_id += 1
+        jid = self.job_id
+        flag = {"cancel": False}
+        self.job_flag = flag
+        data = self.t.to_json()
+        opts = dict(method=self.method_key(), trials=trials, pressure=self.v_pressure.get(),
+                    pressure_trials=bf_trials)
+
+        def work():
+            def prog(f):
+                if flag["cancel"]:
+                    raise _Cancelled()
+                self.q.put(("progress", jid, f))
+
+            try:
+                res = analyze(Tournament.from_json(data), progress=prog, **opts)
+            except _Cancelled:
+                return
+            except Exception as exc:
+                self.q.put(("error", jid, str(exc)))
+                return
+            self.q.put(("done", jid, res))
+
+        if not self.is_fast():
+            self.progress["value"] = 0
+            self.progress.pack(side="right", padx=(0, 10))
+        self.status("Calculating...")
+        threading.Thread(target=work, daemon=True).start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, jid, payload = self.q.get_nowait()
+                if jid != self.job_id:
+                    continue
+                if kind == "progress":
+                    self.progress["value"] = int(payload * 1000)
+                elif kind == "done":
+                    self.job_flag = None
+                    self.progress.pack_forget()
+                    self.analysis = payload
+                    self.refresh_results()
+                    self.status(f"Done in {payload.seconds:.2f} s.")
+                elif kind == "error":
+                    self.job_flag = None
+                    self.progress.pack_forget()
+                    self.status(f"Calculation failed: {payload}", error=True)
+        except queue.Empty:
+            pass
+        self.root.after(50, self._poll)
+
+    def status(self, msg, error=False):
+        self.l_status.configure(text=msg, style="Error.TLabel" if error else "TLabel")
+
+    # ---------------------------------------------------------- presets / payouts
+    def apply_preset(self):
+        try:
+            size = int(self.v["table_size"].get())
+        except ValueError:
+            size = 9
+        n = preset_players_left(self.t, self.v["preset"].get(), max(2, min(9, size)))
+        if n < len(self.t.table):
+            self.t.table = self.t.table[:n]
+            self.t.button %= max(n, 1)
+        self.t.players_left = n
+        self.load_model_into_ui()
+
+    def payout_dialog(self):
+        d = tk.Toplevel(self.root)
+        d.title("Generate payouts")
+        d.transient(self.root)
+        d.resizable(False, False)
+        fr = ttk.Frame(d, padding=12)
+        fr.pack(fill="both", expand=True)
+        vals = {k: tk.StringVar(value=x) for k, x in (("paid", "15"), ("first", "18"), ("min", "1.8"))}
+        band = tk.BooleanVar(value=True)
+        for r, (k, label) in enumerate((("paid", "Places paid (%)"), ("first", "1st place share (%)"),
+                                        ("min", "Min cash (x buy-in)"))):
+            ttk.Label(fr, text=label).grid(row=r, column=0, sticky="w", pady=3)
+            ttk.Entry(fr, textvariable=vals[k], width=10).grid(row=r, column=1, sticky="w", pady=3, padx=(8, 0))
+        ttk.Checkbutton(fr, text="Group places into bands (10-12, 13-15, ...)", variable=band).grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=3)
+        ttk.Label(fr, text=f"Uses {self.t.total_entries:,} entries and a {money(self.t.prize_pool)} prize pool.",
+                  style="Hint.TLabel").grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        def ok():
+            try:
+                paid, first, mn = (float(vals[k].get()) for k in ("paid", "first", "min"))
+            except ValueError:
+                messagebox.showwarning(APP, "Enter numbers in every box.", parent=d)
+                return
+            t = self.t
+            t.payouts = generate_payouts(t.total_entries, t.prize_pool, paid, first, band.get(), mn * t.buy_in)
+            d.destroy()
+            self._set_text(self.tx_pay, format_payouts(t.payouts))
+            self.model_changed()
+
+        bt = ttk.Frame(fr)
+        bt.grid(row=5, column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(bt, text="Generate", command=ok).pack(side="left")
+        ttk.Button(bt, text="Cancel", command=d.destroy).pack(side="left", padx=(6, 0))
+        d.grab_set()
+
+    # ---------------------------------------------------------- files
+    def new_spot(self):
+        self.t = Tournament(table=[Player(f"Player {i + 1}", 20000) for i in range(9)])
+        self.path = None
+        self.root.title(APP)
+        self.load_model_into_ui()
+
+    def load_example(self):
+        self.t = example_final_table()
+        self.path = None
+        self.root.title(APP)
+        self.load_model_into_ui()
+
+    def open_file(self):
+        fn = filedialog.askopenfilename(filetypes=FILETYPES)
+        if not fn:
+            return
+        try:
+            self.t = Tournament.from_json(Path(fn).read_text(encoding="utf-8"))
+        except Exception as exc:
+            messagebox.showwarning(APP, f"Couldn't open the file:\n{exc}")
+            return
+        self.path = Path(fn)
+        self.root.title(f"{APP} - {self.path.name}")
+        self.load_model_into_ui()
+
+    def save_file(self):
+        if self.path is None:
+            return self.save_file_as()
+        self.on_setup_changed()
+        self.path.write_text(self.t.to_json(), encoding="utf-8")
+        self.status(f"Saved {self.path.name}")
+
+    def save_file_as(self):
+        name = re.sub(r"[^\w .-]", "", self.t.name) or "spot"
+        fn = filedialog.asksaveasfilename(defaultextension=".icmb", initialfile=f"{name}.icmb", filetypes=FILETYPES)
+        if not fn:
+            return
+        self.path = Path(fn)
+        self.root.title(f"{APP} - {self.path.name}")
+        self.save_file()
+
+    # ---------------------------------------------------------- help
+    def show_help(self):
+        messagebox.showinfo("How to read the results", (
+            "ICM $EV: what each stack is worth in real money (Malmuth-Harville model).\n\n"
+            "EQ %: ICM $EV as a share of the money still to be paid.\n\n"
+            "Chip EV $: the stack's value if every chip were worth the same. ICM − chip EV shows how ICM "
+            "shrinks big stacks and props up short ones.\n\n"
+            "± (MC): standard error of the Monte Carlo estimate (big fields only).\n\n"
+            "Bubble factor: equity lost when losing an all-in for every $1 won when winning it.\n"
+            "Risk premium: extra equity above 50% needed to call an all-in with no dead money.\n\n"
+            "Big fields: players not at your table are generated from the average stack or entered one by one, "
+            "and Monte Carlo samples finishing orders. These spots are approximations."))
+
+    def show_about(self):
+        messagebox.showinfo(f"About {APP}", f"{APP} v{__version__}\nICM calculator for NLH tournaments.\nBrah Studios")
+
+
+def run() -> int:
+    root = tk.Tk()
+    try:
+        from ..app import _asset
+
+        ico = _asset("icon.ico")
+        if sys.platform == "win32" and ico.exists():
+            root.iconbitmap(default=str(ico))
+        else:
+            png = _asset("icon.png")
+            if png.exists():
+                root.iconphoto(True, tk.PhotoImage(file=str(png)))
+    except Exception:
+        pass
+    App(root)
+    root.mainloop()
+    return 0
