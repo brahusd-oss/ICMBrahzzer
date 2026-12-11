@@ -4,7 +4,7 @@ ICM calculator and (soon) solver for No-Limit Hold'em tournaments, in the style 
 
 ## Download
 
-Every push to `main` builds a Windows app automatically. Go to the repo's **Releases** page, open **Latest build**, and download `ICMBrahzzer.exe`. No install is needed: just run it. Windows SmartScreen may warn about an unknown publisher. Click **More info → Run anyway**.
+Every push to `main` builds a Windows app automatically. Go to the repo's **Releases** page and open **Latest build**. Download `ICMBrahzzer-windows.zip`, unzip it, and run `ICMBrahzzer.exe` inside the folder (opens fastest). A single-file `ICMBrahzzer.exe` is also there; it opens more slowly because it unpacks itself each launch. Windows SmartScreen may warn about an unknown publisher. Click **More info → Run anyway**.
 
 ## What it does (v0.1)
 

@@ -34,11 +34,24 @@ jobs:
           --add-data "assets;assets"
           run_icmbrahzzer.py
 
-      - name: Upload build artifact
+      - name: Build folder version (fast startup) and zip it
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onedir --windowed `
+            --name ICMBrahzzer `
+            --icon assets/icon.ico `
+            --add-data "assets;assets" `
+            --distpath dist_folder --workpath build_folder `
+            run_icmbrahzzer.py
+          Compress-Archive -Path dist_folder/ICMBrahzzer -DestinationPath dist/ICMBrahzzer-windows.zip -CompressionLevel Optimal
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ICMBrahzzer-windows
-          path: dist/ICMBrahzzer.exe
+          path: |
+            dist/ICMBrahzzer.exe
+            dist/ICMBrahzzer-windows.zip
 
       - name: Publish "latest" download
         if: github.ref == 'refs/heads/main'
@@ -47,9 +60,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest dist/ICMBrahzzer.exe \
+          gh release create latest dist/ICMBrahzzer-windows.zip dist/ICMBrahzzer.exe \
             --title "Latest build (${GITHUB_SHA::7})" \
-            --notes "Automatic Windows build of the newest code on main (commit ${GITHUB_SHA::7})." \
+            --notes "Automatic Windows build of the newest code on main (commit ${GITHUB_SHA::7}). ICMBrahzzer-windows.zip: unzip and run ICMBrahzzer.exe inside the folder (opens fastest). ICMBrahzzer.exe: single file, slower to open." \
             --prerelease --target "$GITHUB_SHA"
 
       - name: Publish version release
@@ -58,5 +71,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/ICMBrahzzer.exe \
+          gh release create "$GITHUB_REF_NAME" dist/ICMBrahzzer-windows.zip dist/ICMBrahzzer.exe \
             --title "ICMBrahzzer $GITHUB_REF_NAME" --generate-notes
