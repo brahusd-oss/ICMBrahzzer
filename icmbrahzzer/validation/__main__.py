@@ -102,6 +102,11 @@ def main(argv=None):
     ap.add_argument("--update-golden", nargs="*", metavar="NAME", help="re-solve and store golden spots")
     ap.add_argument("--accuracy", default="Normal", choices=["Fast", "Normal", "Precise"])
     a = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles default to a code page without ≤ or →
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     if a.update_golden is not None:
         update_golden(a.update_golden)
         return 0
