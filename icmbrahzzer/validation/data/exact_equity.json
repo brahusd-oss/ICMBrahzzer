@@ -1,0 +1,125 @@
+{
+ "source": "exact enumeration of every board (icmbrahzzer.validation.exact_equity)",
+ "matchups": [
+  {
+   "hero": "AA",
+   "villain": "KK",
+   "win": 0.817147,
+   "tie": 0.0046271
+  },
+  {
+   "hero": "AA",
+   "villain": "72o",
+   "win": 0.8798861,
+   "tie": 0.0042203
+  },
+  {
+   "hero": "KK",
+   "villain": "AKs",
+   "win": 0.6548125,
+   "tie": 0.0082474
+  },
+  {
+   "hero": "QQ",
+   "villain": "AKo",
+   "win": 0.5654665,
+   "tie": 0.0042203
+  },
+  {
+   "hero": "AKs",
+   "villain": "QQ",
+   "win": 0.4583181,
+   "tie": 0.0043342
+  },
+  {
+   "hero": "22",
+   "villain": "AKo",
+   "win": 0.5234074,
+   "tie": 0.0061686
+  },
+  {
+   "hero": "JTs",
+   "villain": "AKo",
+   "win": 0.4028227,
+   "tie": 0.0046328
+  },
+  {
+   "hero": "AKo",
+   "villain": "AQo",
+   "win": 0.7205776,
+   "tie": 0.0467231
+  },
+  {
+   "hero": "A5s",
+   "villain": "KQo",
+   "win": 0.6003087,
+   "tie": 0.0049241
+  },
+  {
+   "hero": "T9s",
+   "villain": "88",
+   "win": 0.4862078,
+   "tie": 0.0051463
+  },
+  {
+   "hero": "65s",
+   "villain": "AA",
+   "win": 0.2229128,
+   "tie": 0.0041511
+  },
+  {
+   "hero": "K2o",
+   "villain": "Q3o",
+   "win": 0.5963303,
+   "tie": 0.0081516
+  },
+  {
+   "hero": "A2o",
+   "villain": "KTs",
+   "win": 0.5353582,
+   "tie": 0.0053736
+  },
+  {
+   "hero": "76s",
+   "villain": "A9o",
+   "win": 0.4112618,
+   "tie": 0.0041568
+  },
+  {
+   "hero": "33",
+   "villain": "22",
+   "win": 0.7794223,
+   "tie": 0.0497453
+  },
+  {
+   "hero": "AJs",
+   "villain": "AJo",
+   "win": 0.0715749,
+   "tie": 0.906693
+  },
+  {
+   "hero": "98o",
+   "villain": "T7o",
+   "win": 0.4139761,
+   "tie": 0.0195954
+  },
+  {
+   "hero": "QJs",
+   "villain": "AKs",
+   "win": 0.3620998,
+   "tie": 0.0052387
+  },
+  {
+   "hero": "55",
+   "villain": "A5o",
+   "win": 0.6598565,
+   "tie": 0.0277499
+  },
+  {
+   "hero": "K9s",
+   "villain": "Q9s",
+   "win": 0.6916827,
+   "tie": 0.028572
+  }
+ ]
+}

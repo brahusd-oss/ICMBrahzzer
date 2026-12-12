@@ -15,7 +15,7 @@ from tkinter import messagebox, ttk
 import numpy as np
 
 from ..solver import cards
-from ..solver.solve import PreflopSolver, SolveSettings
+from ..solver.solve import ACCURACY, PreflopSolver, SolveSettings
 from ..solver.tree import PRESETS as TREE_PRESETS, TreeSettings, TreeTooBig, preset_settings
 
 FOLD_COL = "#7aa6e0"
@@ -149,15 +149,10 @@ PRESET_INFO = {
     "Custom": "Your own settings (Tree settings...).",
 }
 
-ACCURACY = {
-    "Fast": dict(iterations=300, target_pct=0.1, samples=16, eval_samples=200),
-    "Normal": dict(iterations=800, target_pct=0.02, samples=24, eval_samples=400),
-    "Precise": dict(iterations=3000, target_pct=0.005, samples=48, eval_samples=800),
-}
 ACCURACY_INFO = {
-    "Fast": "Quick look. Stops at 0.1% Nash distance (at most 300 iterations).",
-    "Normal": "Good for study. Stops at 0.02% Nash distance (at most 800 iterations).",
-    "Precise": "Slow and exact. Stops at 0.005% Nash distance (at most 3,000 iterations).",
+    "Fast": "Quick look: 150-400 iterations, stops at 0.1% Nash distance.",
+    "Normal": "Good for study: 600-1,500 iterations, stops at 0.02% Nash distance.",
+    "Precise": "Slow and exact: 1,500-4,000 iterations, stops at 0.005% Nash distance.",
     "Custom": "Your own numbers (More...).",
 }
 
@@ -524,6 +519,7 @@ class SolverDialog(_Dialog):
         self.f_adv = self.section(b, "Advanced", 3, 0)
         self.v = {}
         rows = [("Max iterations", "iterations", ss.iterations, "upper limit; it usually stops earlier"),
+                ("Min iterations", "min_iterations", ss.min_iterations, "never stops before this"),
                 ("Stop at Nash distance %", "target_pct", ss.target_pct, ""),
                 ("Multiway deals per pot, per iteration", "samples", ss.samples, "3+ player pots are sampled"),
                 ("Multiway deals for the final EVs", "eval_samples", ss.eval_samples, ""),
@@ -564,6 +560,7 @@ class SolverDialog(_Dialog):
         try:
             new = SolveSettings(
                 iterations=int(float(self.v["iterations"].get())), target_pct=float(self.v["target_pct"].get()),
+                min_iterations=max(0, int(float(self.v["min_iterations"].get()))),
                 samples=max(4, int(float(self.v["samples"].get()))),
                 eval_samples=max(16, int(float(self.v["eval_samples"].get()))),
                 check_every=max(5, int(float(self.v["check_every"].get()))),

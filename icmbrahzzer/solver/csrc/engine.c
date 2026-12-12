@@ -230,6 +230,29 @@ EXPORT void eng_equity_table(int samples, uint64_t seed, int h_start, int h_end,
     }
 }
 
+/* Exact all-in equity of two specific hands: every one of the C(48,5) boards. */
+EXPORT void eng_exact_pair(int a1, int a2, int b1, int b2, double *win, double *tie, double *boards) {
+    eval_init();
+    uint64_t dead = (1ULL << a1) | (1ULL << a2) | (1ULL << b1) | (1ULL << b2);
+    int deck[48], nd = 0;
+    for (int c = 0; c < 52; c++) if (!(dead & (1ULL << c))) deck[nd++] = c;
+    double w = 0, t = 0, n = 0;
+    int ca[7], cb[7];
+    ca[0] = a1; ca[1] = a2; cb[0] = b1; cb[1] = b2;
+    for (int i = 0; i < nd; i++)
+        for (int j = i + 1; j < nd; j++)
+            for (int k = j + 1; k < nd; k++)
+                for (int l = k + 1; l < nd; l++)
+                    for (int m = l + 1; m < nd; m++) {
+                        ca[2] = cb[2] = deck[i]; ca[3] = cb[3] = deck[j]; ca[4] = cb[4] = deck[k];
+                        ca[5] = cb[5] = deck[l]; ca[6] = cb[6] = deck[m];
+                        uint32_t x = eval_n(ca, 7), y = eval_n(cb, 7);
+                        if (x > y) w += 1; else if (x == y) t += 1;
+                        n += 1;
+                    }
+    *win = w / n; *tie = t / n; *boards = n;
+}
+
 /* ------------------------------------------------------------ ICM helpers */
 /* Exact Malmuth-Harville ICM for n players (all with chips), n <= 20. */
 EXPORT int icm_exact_c(int n, const double *s, int npay, const double *pay, double *out) {

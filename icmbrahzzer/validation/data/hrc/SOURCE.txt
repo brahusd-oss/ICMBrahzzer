@@ -1,0 +1,3 @@
+Heads-up push/fold Nash equilibrium (chip EV, no ante) by HoldemResources:
+https://www.holdemresources.net/hrdata/holdemresources_hu_equilibrium.zip
+Converted to hu_equilibrium.npz: stacks (bb, before blinds), push / call frequencies in % per hand class (app grid order).

@@ -32,6 +32,9 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
+      - name: Validation report (accuracy and speed)
+        run: python -m icmbrahzzer.validation --quick --json validation-report.json
+
       - name: Build ICMBrahzzer.exe
         run: >
           pyinstaller --noconfirm --onefile --windowed
@@ -54,6 +57,12 @@ jobs:
             --distpath dist_folder --workpath build_folder `
             run_icmbrahzzer.py
           Compress-Archive -Path dist_folder/ICMBrahzzer -DestinationPath dist/ICMBrahzzer-windows.zip -CompressionLevel Optimal
+
+      - name: Upload validation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-report
+          path: validation-report.json
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

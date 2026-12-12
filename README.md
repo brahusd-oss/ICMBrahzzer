@@ -55,6 +55,14 @@ python -m pytest                 # tests (needs requirements-dev.txt)
 
 - **Algorithm**: Discounted CFR (α = 1.5, β = 0, γ = 2) over the 169 starting-hand classes, every player updated each iteration. The reported strategy is the weighted average. With 3+ players CFR has no Nash guarantee, so the app reports the Nash distance (each player's best-response gain against the others' solved strategies) so you can see how close it is.
 - **Card removal**: exact against the hero's hand for every opponent's range (blockers), including folded players.
-- **Showdowns**: heads-up all-ins use a 169×169 win/tie table (`tools/gen_equity.py`, 200k boards per hand pair). Pots with 3+ players are sampled with Monte Carlo over a fixed pool of 4,096 boards, with exact side pots.
+- **Showdowns**: heads-up all-ins use an exact 169×169 win/tie table (`tools/gen_equity_exact.py`: every board for every combo pair). Pots with 3+ players are sampled with Monte Carlo over a fixed pool of 4,096 boards, with exact side pots.
 - **ICM**: every outcome of every terminal (who wins which pot) is valued with ICM once, before solving.
 - **Equity realisation**: in a pot that is not all-in, each player's share is equity × ER factor (in or out of position, by hand category), normalised. These factors are simple editable approximations, not HRC's own postflop model.
+
+### Validation (how we know the solves are right)
+
+`python -m icmbrahzzer.validation` prints an accuracy and speed report (`--quick` skips the big spots, `--json file` saves it, `--update-golden` re-solves the stored references). The same checks run as tests on every build.
+
+1. **Equities**: the 169×169 all-in equity table is exact (every board enumerated for every combo pair). It is checked against independent full enumerations, e.g. AA vs KK = 81.946%.
+2. **Heads-up push/fold**: the engine is compared with a separate pure-numpy solver that shares none of its tree or CFR code, and with HoldemResources' full published equilibrium (`icmbrahzzer/validation/data/hrc/`). From 1.5 to 30bb the engine plays at most 0.34% of hands differently from HRC, usually under 0.02%.
+3. **Golden multiway spots**: 3-handed, bubble, 6- and 9-handed final tables solved once at very high precision (full iteration count, no early stop) and stored. Every later change (speed-ups especially) must reproduce them. These catch regressions; they are not an outside reference. They showed that stopping on the overall Nash distance alone left rarely reached nodes unsettled, so every accuracy level now has a minimum iteration count.

@@ -30,13 +30,24 @@ MAXK = 7
 
 @dataclass
 class SolveSettings:
-    iterations: int = 800
+    iterations: int = 1500
+    min_iterations: int = 600        # never stop on the distance target before this many
     target_pct: float = 0.02     # stop when Nash distance <= this % of the pool (ICM) / of a big blind x100 (chip EV)
     samples: int = 24            # Monte Carlo deals per multiway pot per iteration
     eval_samples: int = 400      # deals per multiway pot when computing final EVs
     check_every: int = 50
     icm_trials: int = 12_000     # big-field ICM trials
     threads: int = 0             # 0 = all CPU cores
+
+
+# min_iterations: the overall Nash distance gets tiny long before rarely reached
+# nodes (e.g. a 3-way all-in) settle, so never stop before this many iterations.
+# Measured against the golden references (icmbrahzzer.validation).
+ACCURACY = {
+    "Fast": dict(iterations=400, target_pct=0.1, samples=16, eval_samples=200, min_iterations=150),
+    "Normal": dict(iterations=1500, target_pct=0.02, samples=24, eval_samples=400, min_iterations=600),
+    "Precise": dict(iterations=4000, target_pct=0.005, samples=48, eval_samples=800, min_iterations=1500),
+}
 
 
 @dataclass
@@ -224,7 +235,7 @@ class PreflopSolver:
                 res = self.results(samples=max(ss.samples * 2, 96), keep=False)
                 dist = self.distance_pct(res)
                 self.history.append((self.iterations, dist))
-                if dist <= target and done >= min(total, 100):
+                if dist <= target and self.iterations >= min(total, ss.min_iterations):
                     if progress:
                         progress(done, total, dist, res)
                     break

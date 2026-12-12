@@ -73,6 +73,7 @@ def _bind(lib):
         "eng_eval": (C.c_uint32, [ip, i]),
         "eng_class_info": (None, [ip, ip, ip, ip]),
         "eng_equity_table": (None, [i, u64, i, i, f, f]),
+        "eng_exact_pair": (None, [i, i, i, i, d, d, d]),
         "icm_exact_c": (i, [i, d, i, d, d]),
         "icm_table_mc": (None, [i, i, d, d, i, d, i, d, d]),
         "eng_init": (i, [f, f, i, u64]),
