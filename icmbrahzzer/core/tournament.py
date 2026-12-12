@@ -43,6 +43,11 @@ def seat_positions(n: int, button: int) -> list[str]:
     return out
 
 
+def _ordinal(k: int) -> str:
+    suf = "th" if 10 <= k % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(k % 10, "th")
+    return f"{k}{suf}"
+
+
 @dataclass
 class Player:
     name: str
@@ -127,6 +132,11 @@ class Tournament:
             return [""] * n
         return seat_positions(n, self.button % n)
 
+    def positions_in_order(self) -> list[str]:
+        """Position names of this table in preflop action order."""
+        n = len(self.table)
+        return position_names(n) if 2 <= n <= 9 else []
+
     def validate(self) -> list[str]:
         """Human-readable problems that block a calculation."""
         errs = []
@@ -140,6 +150,11 @@ class Tournament:
             errs.append("Stacks can't be negative.")
         if not any(x > 0 for x in self.payouts):
             errs.append("The payout structure is empty.")
+        for k in range(1, len(self.payouts)):
+            if self.payouts[k] > self.payouts[k - 1] + 1e-9:
+                errs.append(f"Payouts: {_ordinal(k + 1)} place pays more than {_ordinal(k)} "
+                            f"({self.payouts[k]:,.2f} vs {self.payouts[k - 1]:,.2f}). Check the payout list.")
+                break
         if self.rest_count > 0:
             if self.field_mode == "explicit":
                 if len(self.field_explicit) != self.rest_count:

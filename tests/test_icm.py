@@ -85,6 +85,11 @@ def test_payout_parsing():
     assert parse_payouts("1: 25,000\n2 14500\n3-5: 10%", 100_000) == [25000, 14500, 10000, 10000, 10000]
     assert parse_payouts("25000, 14500, 9000") == [25000, 14500, 9000]
     assert parse_payouts("1st $1.234,50\n2nd 900") == [1234.5, 900]
+    assert parse_payouts("1. 30\n2. 21") == [30, 21]
+    assert parse_payouts("1) 30\n2) 21") == [30, 21]
+    assert parse_payouts("30, 21") == [30, 21]
+    assert parse_payouts("30 21") == [30, 21]
+    assert parse_payouts("1.30\n2.21") == [1.30, 2.21]
     pays = generate_payouts(500, 50_000, 15, 20, min_cash=180)
     assert parse_payouts(format_payouts(pays)) == pytest.approx(pays)
 

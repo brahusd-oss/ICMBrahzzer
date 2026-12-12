@@ -22,11 +22,21 @@ def test_app_builds_and_calculates():
         time.sleep(0.05)
     assert app.analysis is not None
     assert app.analysis.ev.sum() == pytest.approx(app.t.remaining_pool)
-    # typing stacks with names, k/m and bb suffixes
-    app._set_text(app.tx_stacks, "Hero 1.2m\n850k\n25bb\n2000000")
+    # player rows are in action order: UTG first ... BB last
+    assert [r["pos"] for r in app.seat_rows] == ["UTG", "UTG1", "UTG2", "LJ", "HJ", "CO", "BU", "SB", "BB"]
+    app.v_nplayers.set("3")
+    app._players_count_changed()
+    assert [r["pos"] for r in app.seat_rows] == ["BU", "SB", "BB"]
+    for r, (name, stack) in zip(app.seat_rows, [("Hero", "1.2m"), ("", "850k"), ("Villain", "25bb")]):
+        r["name"].set(name)
+        r["stack"].set(stack)
     app.on_setup_changed()
-    assert [p.stack for p in app.t.table] == [1_200_000, 850_000, 25 * app.t.bb, 2_000_000]
-    assert app.t.table[0].name == "Hero"
+    assert [p.stack for p in app.t.table] == [1_200_000, 850_000, 25 * app.t.bb]
+    assert app.t.positions() == ["BU", "SB", "BB"] and app.t.table[0].name == "Hero"
+    # pasted list with positions in any order
+    from icmbrahzzer.ui.tk_app import parse_seat_lines
+    rows = parse_seat_lines("BB: 8\nBTN 8\nSB Hero 78", app.t.bb)
+    assert rows == [("Player 1", "8"), ("Hero", "78"), ("Player 3", "8")]
     root.destroy()
 
 

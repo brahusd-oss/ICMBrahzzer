@@ -7,7 +7,7 @@ import re
 import numpy as np
 
 _RANGE = re.compile(
-    r"^\s*(?:#|place)?\s*(\d+)\s*(?:(?:-|–|to)\s*(\d+))?\s*(?:st|nd|rd|th)?\s*[:=\t ,]\s*\$?\s*([\d.,]+)\s*(%?)\s*$",
+    r"^\s*(?:#|place)?\s*(\d+)\s*(?:(?:-|–|to)\s*(\d+))?\s*(?:st|nd|rd|th)?\s*(?:[:=\t,)]|\.(?=\s)|\s)\s*\$?\s*([\d.,]+)\s*(%?)\s*$",
     re.IGNORECASE,
 )
 
@@ -30,7 +30,7 @@ def parse_payouts(text: str, prize_pool: float | None = None) -> list[float]:
     """Parse a pasted payout list.
 
     Accepted forms (one entry per line, mixed freely):
-        ``1: 25000`` / ``1st 25,000`` / ``2 $14,500``
+        ``1: 25000`` / ``1st 25,000`` / ``2 $14,500`` / ``1. 25000`` / ``1) 25000``
         ``10-12: 1500``  (each of places 10, 11 and 12 pays 1500)
         ``1: 22.5%``     (percent of ``prize_pool``)
     or a plain list of amounts for 1st, 2nd, ... separated by new lines,
@@ -38,7 +38,12 @@ def parse_payouts(text: str, prize_pool: float | None = None) -> list[float]:
     """
     lines = [ln for ln in re.split(r"[\r\n]+", text) if ln.strip()]
     places: dict[int, float] = {}
-    structured = all(_RANGE.match(ln) for ln in lines) and lines
+    structured = bool(lines) and all(_RANGE.match(ln) for ln in lines)
+    if structured:
+        # "place amount" only when the places start at 1 and go up; otherwise
+        # something like "30, 21" is a plain list of amounts
+        starts = [int(_RANGE.match(ln).group(1)) for ln in lines]
+        structured = starts[0] == 1 and all(b > a for a, b in zip(starts, starts[1:]))
     if structured:
         for ln in lines:
             m = _RANGE.match(ln)
@@ -55,7 +60,7 @@ def parse_payouts(text: str, prize_pool: float | None = None) -> list[float]:
                 places[k] = val
         n = max(places)
         return [places.get(k, 0.0) for k in range(1, n + 1)]
-    tokens = [tok for tok in re.split(r"[\n;\t]+|,(?!\d{3}\b)", text) if tok.strip()]
+    tokens = [tok for tok in re.split(r"[\s;]+|,(?!\d{3}\b)", text) if tok.strip() and tok.strip() != "$"]
     out = []
     for tok in tokens:
         tok = tok.strip().lstrip("$")

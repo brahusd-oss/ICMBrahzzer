@@ -30,7 +30,7 @@ MAXK = 7
 
 @dataclass
 class SolveSettings:
-    iterations: int = 600
+    iterations: int = 800
     target_pct: float = 0.02     # stop when Nash distance <= this % of the pool (ICM) / of a big blind x100 (chip EV)
     samples: int = 24            # Monte Carlo deals per multiway pot per iteration
     eval_samples: int = 400      # deals per multiway pot when computing final EVs

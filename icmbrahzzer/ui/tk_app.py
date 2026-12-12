@@ -19,7 +19,7 @@ from .. import __version__
 from ..core.analysis import Analysis, analyze
 from ..core.icm import EXACT_MAX_PLAYERS
 from ..core.payouts import format_payouts, generate_payouts, parse_payouts
-from ..core.tournament import PRESETS, Player, Tournament, example_final_table, preset_players_left
+from ..core.tournament import PRESETS, Player, position_names, Tournament, example_final_table, preset_players_left
 
 APP = "ICMBrahzzer"
 FILETYPES = [("ICMBrahzzer spot", "*.icmb"), ("JSON", "*.json"), ("All files", "*.*")]
@@ -214,6 +214,47 @@ class ScrollFrame(ttk.Frame):
             self.canvas.yview_scroll(d * 3, "units")
 
 
+_POS_ALIASES = {"BTN": "BU", "BUTTON": "BU", "D": "BU", "DEALER": "BU", "UTG+1": "UTG1", "UTG+2": "UTG2",
+                "MP": "LJ", "MP1": "LJ", "MP2": "HJ", "SMALL": "SB", "BIG": "BB"}
+
+
+def parse_seat_lines(text: str, bb: float) -> list[tuple[str, str]]:
+    """Pasted players -> (name, stack text) in action order.
+
+    Lines look like ``BU: 8bb``, ``SB Hero 1.25m`` or ``2200000``.  When every
+    line starts with a position the rows are put in action order.
+    """
+    rows = []
+    for raw in text.splitlines():
+        ln = raw.strip()
+        if not ln:
+            continue
+        toks = ln.replace(":", " ").replace(";", " ").replace("=", " ").split()
+        pos = None
+        first = toks[0].upper()
+        first = _POS_ALIASES.get(first, first)
+        if first in ("UTG", "UTG1", "UTG2", "LJ", "HJ", "CO", "BU", "SB", "BB") and len(toks) > 1:
+            pos = first
+            toks = toks[1:]
+        stack = toks[-1]
+        parse_num(stack, bb)  # raises ValueError if unreadable
+        name = " ".join(toks[:-1])
+        rows.append((pos, name, stack))
+    if not 2 <= len(rows) <= 9:
+        raise ValueError("Paste 2 to 9 players.")
+    names = position_names(len(rows))
+    if all(r[0] for r in rows):
+        missing = set(names) - {r[0] for r in rows}
+        if missing:
+            raise ValueError(f"With {len(rows)} players the positions are {', '.join(names)}; "
+                             f"missing {', '.join(sorted(missing))}.")
+        rows.sort(key=lambda r: names.index(r[0]))
+    out = []
+    for i, (_pos, name, stack) in enumerate(rows):
+        out.append((name or f"Player {i + 1}", stack))
+    return out
+
+
 # ------------------------------------------------------------------ main app
 
 class App:
@@ -333,25 +374,34 @@ class App:
         self._entry(lf, 3, "Small blind", self.v["sb"])
         self._entry(lf, 4, "Big blind", self.v["bb"])
         self._entry(lf, 5, "BB ante", self.v["ante"])
-        self._entry(lf, 6, "Button seat", self.v["button"])
-        ttk.Label(lf, text="Preset").grid(row=7, column=0, sticky="w", pady=2)
+        ttk.Label(lf, text="Preset").grid(row=6, column=0, sticky="w", pady=2)
         pr = ttk.Frame(lf)
-        pr.grid(row=7, column=1, columnspan=2, sticky="ew")
+        pr.grid(row=6, column=1, columnspan=2, sticky="ew")
         self.cb_preset = ttk.Combobox(pr, textvariable=self.v["preset"], values=PRESETS, state="readonly", width=15)
         self.cb_preset.pack(side="left", fill="x", expand=True)
-        ttk.Label(pr, text=" Table").pack(side="left")
-        ttk.Spinbox(pr, from_=2, to=9, width=3, textvariable=self.v["table_size"]).pack(side="left", padx=(4, 4))
-        ttk.Button(pr, text="Apply", command=self.apply_preset).pack(side="left")
+        ttk.Button(pr, text="Apply", command=self.apply_preset).pack(side="left", padx=(4, 0))
         self.l_situation = ttk.Label(lf, style="Hint.TLabel", wraplength=300, justify="left")
-        self.l_situation.grid(row=8, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.l_situation.grid(row=7, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        lf = ttk.LabelFrame(col, text="Stacks (seat order, one per line)", padding=(10, 6))
+        lf = ttk.LabelFrame(col, text="Players at the table", padding=(10, 6))
         lf.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
         lf.columnconfigure(0, weight=1)
-        self.tx_stacks = self._text(lf, 9)
-        self.tx_stacks.grid(row=0, column=0, sticky="ew")
-        ttk.Label(lf, text="1250000, 1.25m, 850k or 25bb. Put a name first if you like: Hero 1.2m",
-                  style="Hint.TLabel", wraplength=300).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        top = ttk.Frame(lf)
+        top.grid(row=0, column=0, sticky="ew")
+        ttk.Label(top, text="Players").pack(side="left")
+        self.v_nplayers = tk.StringVar(value="9")
+        ttk.Spinbox(top, from_=2, to=9, width=3, textvariable=self.v_nplayers, state="readonly",
+                    command=self._players_count_changed).pack(side="left", padx=(6, 10))
+        ttk.Button(top, text="Paste a list...", command=self.paste_stacks_dialog).pack(side="left")
+        self.l_order = ttk.Label(lf, style="Hint.TLabel", wraplength=300, justify="left")
+        self.l_order.grid(row=1, column=0, sticky="w", pady=(4, 4))
+        self.f_seats = ttk.Frame(lf)
+        self.f_seats.grid(row=2, column=0, sticky="ew")
+        self.f_seats.columnconfigure(1, weight=1)
+        self.f_seats.columnconfigure(2, weight=1)
+        self.seat_rows: list[dict] = []
+        ttk.Label(lf, text="Stacks: 1250000, 1.25m, 850k or 25bb.",
+                  style="Hint.TLabel", wraplength=300).grid(row=3, column=0, sticky="w", pady=(4, 0))
 
         lf = ttk.LabelFrame(col, text="Payouts", padding=(10, 6))
         lf.grid(row=2, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
@@ -457,6 +507,104 @@ class App:
         self.notebook = nb
 
 
+    # ---------------------------------------------------------- seats (action order)
+    POS_COLORS = {"BU": ("#f2c14e", "#000000"), "SB": ("#8fb8e8", "#000000"), "BB": ("#3f72c4", "#ffffff")}
+
+    def _order_hint(self, n: int) -> str:
+        if n == 2:
+            return "Heads-up: the small blind is on the button and acts first."
+        if n == 3:
+            return "In the order they act: the button acts first 3-handed, then SB, then BB."
+        return f"In the order they act: {position_names(n)[0]} (first to act) at the top, BB last."
+
+    def _build_seat_rows(self, rows: list[tuple[str, str]]):
+        """rows: (name, stack text) in action order."""
+        for w in self.f_seats.winfo_children():
+            w.destroy()
+        self.seat_rows = []
+        n = len(rows)
+        names = position_names(n) if 2 <= n <= 9 else [""] * n
+        for c, h in enumerate(("Pos", "Name", "Stack", "")):
+            ttk.Label(self.f_seats, text=h, style="Hint.TLabel").grid(row=0, column=c, sticky="w", padx=(0, 4))
+        for i, (name, stack) in enumerate(rows):
+            pos = names[i]
+            bg, fg = self.POS_COLORS.get(pos, ("#dedede", "#000000"))
+            badge = tk.Label(self.f_seats, text=pos, width=5, background=bg, foreground=fg,
+                             font=("Segoe UI", 9, "bold") if sys.platform == "win32" else ("TkDefaultFont", 9, "bold"))
+            badge.grid(row=i + 1, column=0, sticky="w", pady=1, padx=(0, 4))
+            vn, vs = tk.StringVar(value=name), tk.StringVar(value=stack)
+            en = ttk.Entry(self.f_seats, textvariable=vn, width=12)
+            en.grid(row=i + 1, column=1, sticky="ew", pady=1, padx=(0, 4))
+            es = ttk.Entry(self.f_seats, textvariable=vs, width=11)
+            es.grid(row=i + 1, column=2, sticky="ew", pady=1, padx=(0, 4))
+            lb = ttk.Label(self.f_seats, text="", style="Hint.TLabel", width=8)
+            lb.grid(row=i + 1, column=3, sticky="w")
+            for e in (en, es):
+                e.bind("<Return>", self.on_setup_changed)
+                e.bind("<FocusOut>", self.on_setup_changed)
+                e.bind("<KeyRelease>", self._text_changed)
+            self.seat_rows.append({"pos": pos, "name": vn, "stack": vs, "bb": lb})
+        self.l_order.configure(text=self._order_hint(n))
+        self.v_nplayers.set(str(n))
+
+    def _seat_values(self) -> list[tuple[str, str]]:
+        return [(r["name"].get(), r["stack"].get()) for r in self.seat_rows]
+
+    def _players_count_changed(self):
+        try:
+            n = max(2, min(9, int(self.v_nplayers.get())))
+        except ValueError:
+            return
+        rows = self._seat_values()
+        if n == len(rows):
+            return
+        if n < len(rows):
+            rows = rows[len(rows) - n:]  # the early positions leave first; BU, SB, BB stay
+        else:
+            stacks = [p.stack for p in self.t.table] or [self.t.starting_stack]
+            avg = fmt_num(sum(stacks) / len(stacks)).replace(",", "")
+            used = {nm for nm, _ in rows}
+            new = []
+            k = 1
+            while len(new) < n - len(rows):
+                nm = f"Player {k}"
+                if nm not in used:
+                    new.append((nm, avg))
+                    used.add(nm)
+                k += 1
+            rows = new + rows
+        self._build_seat_rows(rows)
+        self.on_setup_changed()
+
+    def paste_stacks_dialog(self):
+        d = tk.Toplevel(self.root)
+        d.title("Paste stacks")
+        d.transient(self.root)
+        fr = ttk.Frame(d, padding=12)
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, text="One player per line, first to act at the top. A position, a name or both are optional:\n"
+                           "  BU: 8bb\n  SB Hero 1.25m\n  2200000\n"
+                           "If every line starts with a position (UTG, HJ, CO, BU, SB, BB...) the order is fixed for you.",
+                  justify="left").pack(anchor="w")
+        tx = tk.Text(d, height=10, width=40, relief="solid", borderwidth=1)
+        tx.pack(fill="both", expand=True, padx=12)
+
+        def ok():
+            try:
+                rows = parse_seat_lines(tx.get("1.0", "end"), self.t.bb)
+            except ValueError as exc:
+                messagebox.showwarning(APP, str(exc), parent=d)
+                return
+            d.destroy()
+            self._build_seat_rows(rows)
+            self.on_setup_changed()
+
+        bt = ttk.Frame(d, padding=12)
+        bt.pack(fill="x")
+        ttk.Button(bt, text="OK", command=ok).pack(side="right")
+        ttk.Button(bt, text="Cancel", command=d.destroy).pack(side="right", padx=(0, 6))
+        tx.focus_set()
+
     # ---------------------------------------------------------- model <-> UI
     def load_model_into_ui(self):
         t = self.t
@@ -470,11 +618,8 @@ class App:
             v["sb"].set(fmt_num(t.sb))
             v["bb"].set(fmt_num(t.bb))
             v["ante"].set(fmt_num(t.ante))
-            v["button"].set(str(t.button % max(len(t.table), 1) + 1))
             if not v["preset"].get():
                 v["preset"].set(PRESETS[0])
-            if not v["table_size"].get():
-                v["table_size"].set("9")
             v["reentries"].set(fmt_num(t.reentries))
             v["start"].set(fmt_num(t.starting_stack))
             self.v_chips_auto.set(not t.total_chips_override)
@@ -483,11 +628,10 @@ class App:
             v["fmode"].set("Enter every stack" if t.field_mode == "explicit" else "Generate from average stack")
             v["fmin"].set(fmt_num(t.field_min) if t.field_min else "")
             v["fmax"].set(fmt_num(t.field_max) if t.field_max else "")
-            lines = []
-            for i, p in enumerate(t.table):
-                stack = fmt_num(p.stack).replace(",", "")
-                lines.append(stack if p.name == f"Player {i + 1}" else f"{p.name} {stack}")
-            self._set_text(self.tx_stacks, "\n".join(lines))
+            n = len(t.table)
+            pos = t.positions()
+            order = [pos.index(name) for name in position_names(n)] if 2 <= n <= 9 else list(range(n))
+            self._build_seat_rows([(t.table[i].name, fmt_num(t.table[i].stack).replace(",", "")) for i in order])
             self._set_text(self.tx_pay, format_payouts(t.payouts))
             self._set_text(self.tx_field, "\n".join(fmt_num(x).replace(",", "") for x in t.field_explicit))
         finally:
@@ -539,29 +683,21 @@ class App:
         t.field_min = num("fmin", "Smallest stack", allow_blank=True)
         t.field_max = num("fmax", "Biggest stack", allow_blank=True)
 
-        # stacks
+        # players, entered in action order (first to act at the top)
         players = []
-        for ln in self.tx_stacks.get("1.0", "end").splitlines():
-            toks = ln.replace(";", " ").split()
-            if not toks:
-                continue
+        for k, r in enumerate(self.seat_rows):
+            name = r["name"].get().strip() or f"Player {k + 1}"
+            txt = r["stack"].get().strip()
             try:
-                vals = [parse_num(x, t.bb) for x in toks]
-                players += [Player(f"Player {len(players) + 1}", x) for x in vals]
-                continue
+                stack = parse_num(txt, t.bb)
             except ValueError:
-                pass
-            try:
-                players.append(Player(" ".join(toks[:-1]), parse_num(toks[-1], t.bb)))
-            except ValueError:
-                errs.append(f"Stacks: can't read “{ln.strip()}”")
-        if len(players) > 9:
-            errs.append("A table holds at most 9 players; extra lines were ignored.")
-            players = players[:9]
-        t.table = players
-        b = num("button", "Button seat", int)
-        if b is not None and players:
-            t.button = (b - 1) % len(players)
+                errs.append(f"{r['pos']}: can't read the stack “{txt}”")
+                stack = 0.0
+            players.append(Player(name, stack))
+        if not errs or players:
+            t.table = players
+            n = len(players)
+            t.button = n - 3 if n >= 3 else 0  # table stored in action order: UTG ... BU, SB, BB
 
         # payouts
         txt = self.tx_pay.get("1.0", "end").strip()
@@ -600,6 +736,12 @@ class App:
                 self.v["chips"].set(fmt_num(t.total_chips))
             self.e_pool.state(["disabled"] if self.v_pool_auto.get() else ["!disabled"])
             self.e_chips.state(["disabled"] if self.v_chips_auto.get() else ["!disabled"])
+            for r in self.seat_rows:
+                try:
+                    x = parse_num(r["stack"].get(), t.bb)
+                    r["bb"].configure(text=f"{x / t.bb:.1f} bb" if t.bb else "")
+                except ValueError:
+                    r["bb"].configure(text="?")
             explicit = t.field_mode == "explicit"
             for e in (self.e_fmin, self.e_fmax):
                 e.state(["disabled"] if explicit else ["!disabled"])
@@ -801,14 +943,8 @@ class App:
 
     # ---------------------------------------------------------- presets / payouts
     def apply_preset(self):
-        try:
-            size = int(self.v["table_size"].get())
-        except ValueError:
-            size = 9
-        n = preset_players_left(self.t, self.v["preset"].get(), max(2, min(9, size)))
-        if n < len(self.t.table):
-            self.t.table = self.t.table[:n]
-            self.t.button %= max(n, 1)
+        size = max(2, min(9, len(self.t.table) or 9))
+        n = preset_players_left(self.t, self.v["preset"].get(), size)
         self.t.players_left = n
         self.load_model_into_ui()
 

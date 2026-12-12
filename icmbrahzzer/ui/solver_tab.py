@@ -140,183 +140,347 @@ class RangeGrid(tk.Canvas):
 
 # ---------------------------------------------------------------- dialogs
 
-class TreeDialog(tk.Toplevel):
-    def __init__(self, master, settings: TreeSettings, on_ok):
+PRESET_INFO = {
+    "Push / fold": "Every player can only fold or go all-in (ICMizer style). Smallest tree, fastest solve.",
+    "Push / fold + SB limp": "Fold or all-in, but the small blind may also limp, and limp-call or limp-shove after.",
+    "Min-raise / shove": "Opens are a 2bb min-raise or all-in; after a raise only all-in or call. SB may limp.",
+    "Standard (open, 3-bet, shove)": "Open-raises, one 3-bet size, then all-in. SB may limp. Good default for 10-40bb.",
+    "Deep (open, 3-bet, 4-bet)": "Open, 3-bet and 4-bet sizes before all-in. For deeper stacks; bigger tree.",
+    "Custom": "Your own settings (Tree settings...).",
+}
+
+ACCURACY = {
+    "Fast": dict(iterations=300, target_pct=0.1, samples=16, eval_samples=200),
+    "Normal": dict(iterations=800, target_pct=0.02, samples=24, eval_samples=400),
+    "Precise": dict(iterations=3000, target_pct=0.005, samples=48, eval_samples=800),
+}
+ACCURACY_INFO = {
+    "Fast": "Quick look. Stops at 0.1% Nash distance (at most 300 iterations).",
+    "Normal": "Good for study. Stops at 0.02% Nash distance (at most 800 iterations).",
+    "Precise": "Slow and exact. Stops at 0.005% Nash distance (at most 3,000 iterations).",
+    "Custom": "Your own numbers (More...).",
+}
+
+
+def accuracy_name(ss: SolveSettings) -> str:
+    for name, d in ACCURACY.items():
+        if all(getattr(ss, k) == v for k, v in d.items()):
+            return name
+    return "Custom"
+
+
+def _sizes(xs, unit):
+    return " / ".join(f"{x:g}{unit}" for x in xs) if xs else "all-in only"
+
+
+def tree_summary(s: TreeSettings) -> str:
+    limp = {"none": "no limps", "sb": "SB may limp", "all": "anyone may limp"}[s.limp]
+    parts = []
+    if s.max_raises == 0 or (not s.open_sizes and not s.sb_open_sizes):
+        parts.append("opens: all-in only")
+    else:
+        parts.append(f"open to {_sizes(s.open_sizes, 'bb')}")
+        parts.append(f"SB open {_sizes(s.sb_open_sizes, 'bb')}")
+        if s.max_raises >= 2:
+            parts.append(f"3-bet {_sizes(s.threebet_ip, '×')} IP, {_sizes(s.threebet_oop, '×')} OOP")
+        if s.max_raises >= 3:
+            parts.append(f"4-bet {_sizes(s.fourbet, '×')}")
+    parts.append(limp)
+    model = "ICM $EV" if s.model == "icm" else "chip EV"
+    post = {"er": "equity realisation", "raw": "raw equity", "allin": "all-in on the flop"}[s.postflop]
+    return "Tree: " + " · ".join(parts) + f" · {model} · postflop: {post}"
+
+
+class _Dialog(tk.Toplevel):
+    def __init__(self, master, title):
         super().__init__(master)
-        self.title("Tree settings")
+        self.title(title)
         self.transient(master)
         self.resizable(False, False)
-        self.on_ok = on_ok
-        self.s = TreeSettings.from_dict(settings.to_dict())
-        fr = ttk.Frame(self, padding=12)
-        fr.pack(fill="both", expand=True)
-        self.v = {}
-        row = 0
+        self.body = ttk.Frame(self, padding=12)
+        self.body.pack(fill="both", expand=True)
 
-        def line(label, key, value, hint=""):
-            nonlocal row
-            ttk.Label(fr, text=label).grid(row=row, column=0, sticky="w", pady=2)
-            var = tk.StringVar(value=value)
-            ttk.Entry(fr, textvariable=var, width=22).grid(row=row, column=1, sticky="w", pady=2, padx=(8, 0))
-            if hint:
-                ttk.Label(fr, text=hint, foreground="#666666").grid(row=row, column=2, sticky="w", padx=(8, 0))
-            self.v[key] = var
-            row += 1
+    def section(self, parent, title, row, col, **grid):
+        lf = ttk.LabelFrame(parent, text=title, padding=(10, 6))
+        lf.grid(row=row, column=col, sticky="nsew", padx=4, pady=4, **grid)
+        lf.columnconfigure(1, weight=1)
+        return lf
 
-        def combo(label, key, value, values, hint=""):
-            nonlocal row
-            ttk.Label(fr, text=label).grid(row=row, column=0, sticky="w", pady=2)
-            var = tk.StringVar(value=value)
-            ttk.Combobox(fr, textvariable=var, values=values, state="readonly", width=20).grid(
-                row=row, column=1, sticky="w", pady=2, padx=(8, 0))
-            if hint:
-                ttk.Label(fr, text=hint, foreground="#666666").grid(row=row, column=2, sticky="w", padx=(8, 0))
-            self.v[key] = var
-            row += 1
+    @staticmethod
+    def hint(parent, text, row, col=0, span=4, wrap=330):
+        ttk.Label(parent, text=text, style="Hint.TLabel", wraplength=wrap, justify="left").grid(
+            row=row, column=col, columnspan=span, sticky="w", pady=(0, 4))
 
-        def check(label, key, value):
-            nonlocal row
-            var = tk.BooleanVar(value=value)
-            ttk.Checkbutton(fr, text=label, variable=var).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
-            self.v[key] = var
-            row += 1
-
-        s = self.s
-        ttk.Label(fr, text="Start from preset").grid(row=row, column=0, sticky="w", pady=(0, 6))
-        self.v_preset = tk.StringVar(value="")
-        cb = ttk.Combobox(fr, textvariable=self.v_preset, values=list(TREE_PRESETS), state="readonly", width=28)
-        cb.grid(row=row, column=1, columnspan=2, sticky="w", pady=(0, 6), padx=(8, 0))
-        cb.bind("<<ComboboxSelected>>", self._preset)
-        row += 1
-        self.limp_names = {"none": "Nobody", "sb": "Small blind only", "all": "Every position"}
-        combo("Open limps allowed for", "limp", self.limp_names[s.limp], list(self.limp_names.values()))
-        line("Open raise sizes (bb)", "open_sizes", _fmt_list(s.open_sizes), "raise to, e.g. 2, 2.5 · empty = shove only")
-        line("SB open sizes (bb)", "sb_open_sizes", _fmt_list(s.sb_open_sizes))
-        line("Per position", "position_opens",
-             "; ".join(f"{k}={_fmt_list(v)}" for k, v in s.position_opens.items()), "e.g. BU=2.2,2.5; CO=2.3")
-        line("Iso-raise vs limpers (bb)", "iso_sizes", _fmt_list(s.iso_sizes))
-        line("  + per limper (bb)", "iso_per_limper", f"{s.iso_per_limper:g}")
-        line("3-bet in position (x raise)", "threebet_ip", _fmt_list(s.threebet_ip))
-        line("3-bet out of position (x raise)", "threebet_oop", _fmt_list(s.threebet_oop))
-        line("  + per cold caller (x raise)", "threebet_per_caller", f"{s.threebet_per_caller:g}")
-        line("4-bet and later (x raise)", "fourbet", _fmt_list(s.fourbet))
-        check("Limpers may limp-raise", "allow_limp_raise", s.allow_limp_raise)
-        line("Limp-raise sizes (x raise)", "limp_raise", _fmt_list(s.limp_raise), "empty = limp-shove only")
-        check("Cold calls allowed", "allow_cold_call", s.allow_cold_call)
-        check("All-in is always an option", "allin", s.allin)
-        line("Sized raises per hand", "max_raises", str(s.max_raises), "after this only all-in")
-        line("All-in when a raise uses (% of stack)", "allin_threshold", f"{s.allin_threshold * 100:g}")
-        line("Max players flatting into a pot", "max_players", str(s.max_players), "2-5; more = much bigger tree")
-        self.post_names = {"er": "Equity realisation", "raw": "Raw equity (check down)", "allin": "All-in on the flop"}
-        combo("Postflop model", "postflop", self.post_names[s.postflop], list(self.post_names.values()))
-        self.model_names = {"icm": "ICM ($EV)", "chipev": "Chip EV"}
-        combo("Model", "model", self.model_names[s.model], list(self.model_names.values()))
-        self.ante_names = {"bb": "Big blind ante (BB pays it all)", "each": "Every player pays it"}
-        combo("Ante", "ante_type", self.ante_names[s.ante_type], list(self.ante_names.values()))
-        bt = ttk.Frame(fr)
-        bt.grid(row=row, column=0, columnspan=3, sticky="e", pady=(10, 0))
-        ttk.Button(bt, text="OK", command=self._ok).pack(side="left")
-        ttk.Button(bt, text="Cancel", command=self.destroy).pack(side="left", padx=(6, 0))
+    def finish(self, on_ok):
+        bt = ttk.Frame(self, padding=(12, 0, 12, 12))
+        bt.pack(fill="x")
+        ttk.Button(bt, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(bt, text="OK", style="Big.TButton", command=on_ok).pack(side="right", padx=(0, 6))
         self.grab_set()
 
-    def _preset(self, _e=None):
-        s = preset_settings(self.v_preset.get(), self.s)
+
+class TreeDialog(_Dialog):
+    """Tree settings, grouped and in plain words."""
+
+    def __init__(self, master, settings: TreeSettings, er: dict, positions: list[str], on_ok, count_nodes=None):
+        super().__init__(master, "Tree settings: which actions the solver considers")
+        self.on_ok = on_ok
+        self.count_nodes = count_nodes
+        self.s = TreeSettings.from_dict(settings.to_dict())
+        self.er = dict(er)
+        self.positions = [p for p in positions if p not in ("SB", "BB")]
+        self.v: dict[str, tk.Variable] = {}
+        b = self.body
+        left = ttk.Frame(b)
+        left.grid(row=0, column=0, sticky="nsew")
+        right = ttk.Frame(b)
+        right.grid(row=0, column=1, sticky="nsew")
+
+        # 1. preset
+        f = self.section(left, "1. Start from a preset", 0, 0)
+        self.v_preset = tk.StringVar(value="")
+        cb = ttk.Combobox(f, textvariable=self.v_preset, values=list(TREE_PRESETS), state="readonly", width=32)
+        cb.grid(row=0, column=0, columnspan=3, sticky="w")
+        cb.bind("<<ComboboxSelected>>", self._preset)
+        self.l_preset = ttk.Label(f, text="Pick one to fill in everything below, then adjust.", style="Hint.TLabel",
+                                  wraplength=330, justify="left")
+        self.l_preset.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+
+        # 2. actions
+        f = self.section(left, "2. Which actions are allowed", 1, 0)
+        ttk.Label(f, text="Open-limp (just call the big blind):").grid(row=0, column=0, columnspan=3, sticky="w")
+        self.v["limp"] = tk.StringVar()
+        rf = ttk.Frame(f)
+        rf.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        for val, txt in (("none", "Nobody"), ("sb", "Small blind only"), ("all", "Anyone")):
+            ttk.Radiobutton(rf, text=txt, value=val, variable=self.v["limp"], command=self._update).pack(
+                side="left", padx=(0, 10))
+        r = 2
+        for key, txt in (("allow_cold_call", "Players may call a raise without having put chips in first (cold call)"),
+                         ("allow_limp_raise", "A limper may re-raise when someone raises behind (limp-raise)"),
+                         ("allin", "All-in is always an option")):
+            self.v[key] = tk.BooleanVar()
+            ttk.Checkbutton(f, text=txt, variable=self.v[key], command=self._update).grid(
+                row=r, column=0, columnspan=3, sticky="w")
+            r += 1
+
+        # 3. limits
+        f = self.section(left, "3. Limits (keep the tree a sensible size)", 2, 0)
+        self._num(f, 0, "Raises with a size per hand", "max_raises", "then only all-in")
+        self.hint(f, "1 = open only, 2 = open + 3-bet, 3 = open + 3-bet + 4-bet. 0 = push/fold.", 1)
+        self._num(f, 2, "Turn a raise into all-in at", "allin_threshold", "% of the stack")
+        self.hint(f, "e.g. 40: a raise that would put in 40% or more of the stack becomes an all-in.", 3)
+        self._num(f, 4, "Players who may call into one pot", "max_players", "(2-5)")
+        self.hint(f, "Calls that would make the pot bigger than this are not in the tree. 3 is a good default.", 5)
+
+        # 4. sizes
+        f = self.section(right, "4. Raise sizes", 0, 0)
+        self.hint(f, "Several sizes: separate with commas (2, 2.5); each extra size makes the tree bigger. "
+                     "Leave a box empty to allow only all-in there.", 0)
+        r = 1
+        r = self._num(f, r, "Open raise to", "open_sizes", "bb")
+        if self.positions:
+            ttk.Label(f, text="  different size for:", style="Hint.TLabel").grid(row=r, column=0, sticky="w")
+            pf = ttk.Frame(f)
+            pf.grid(row=r, column=1, columnspan=3, sticky="w")
+            self.v_pos = {}
+            for i, pos in enumerate(self.positions):
+                ttk.Label(pf, text=pos).grid(row=i // 4, column=(i % 4) * 2, sticky="e", padx=(4, 2))
+                var = tk.StringVar(value=_fmt_list(self.s.position_opens.get(pos, [])))
+                e = ttk.Entry(pf, textvariable=var, width=5)
+                e.grid(row=i // 4, column=(i % 4) * 2 + 1, sticky="w")
+                var.trace_add("write", lambda *a: self._update())
+                self.v_pos[pos] = var
+            r += 1
+        else:
+            self.v_pos = {}
+        r = self._num(f, r, "Small blind open to", "sb_open_sizes", "bb")
+        r = self._num(f, r, "Raise over limpers to", "iso_sizes", "bb")
+        r = self._num(f, r, "  plus, per limper", "iso_per_limper", "bb")
+        r = self._num(f, r, "3-bet in position", "threebet_ip", "× the raise")
+        r = self._num(f, r, "3-bet out of position", "threebet_oop", "× the raise")
+        r = self._num(f, r, "  plus, per caller", "threebet_per_caller", "× the raise")
+        r = self._num(f, r, "4-bet and later", "fourbet", "× the raise")
+        r = self._num(f, r, "Limp-raise", "limp_raise", "× the raise")
+
+        # 5. valuation
+        f = self.section(right, "5. How results are valued", 1, 0)
+        self.v["model"] = tk.StringVar()
+        ttk.Radiobutton(f, text="ICM ($EV, uses the payouts)", value="icm", variable=self.v["model"],
+                        command=self._update).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Radiobutton(f, text="Chip EV (chips only, like a cash game)", value="chipev", variable=self.v["model"],
+                        command=self._update).grid(row=1, column=0, columnspan=3, sticky="w")
+        ttk.Label(f, text="When a pot is not all-in preflop (players see a flop):").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.v["postflop"] = tk.StringVar()
+        for i, (val, txt) in enumerate((("er", "Equity realisation: in position realises more of its equity"),
+                                        ("raw", "Raw equity: everyone checks it down"),
+                                        ("allin", "All-in on the flop: the rest of the chips go in"))):
+            ttk.Radiobutton(f, text=txt, value=val, variable=self.v["postflop"], command=self._update).grid(
+                row=3 + i, column=0, columnspan=3, sticky="w")
+        ttk.Button(f, text="Edit realisation %...", command=self._edit_er).grid(row=6, column=0, sticky="w", pady=(2, 4))
+        ttk.Label(f, text="Ante:").grid(row=7, column=0, sticky="w")
+        self.v["ante_type"] = tk.StringVar()
+        af = ttk.Frame(f)
+        af.grid(row=8, column=0, columnspan=3, sticky="w")
+        ttk.Radiobutton(af, text="Big blind ante", value="bb", variable=self.v["ante_type"],
+                        command=self._update).pack(side="left", padx=(0, 10))
+        ttk.Radiobutton(af, text="Every player antes", value="each", variable=self.v["ante_type"],
+                        command=self._update).pack(side="left")
+
+        # example + size check
+        ex = ttk.LabelFrame(b, text="What this tree looks like", padding=(10, 6))
+        ex.grid(row=1, column=0, columnspan=2, sticky="ew", padx=4, pady=4)
+        self.l_example = ttk.Label(ex, text="", wraplength=720, justify="left")
+        self.l_example.pack(anchor="w")
+        sz = ttk.Frame(ex)
+        sz.pack(fill="x", pady=(6, 0))
+        ttk.Button(sz, text="Check tree size", command=self._count).pack(side="left")
+        self.l_count = ttk.Label(sz, text="", style="Hint.TLabel")
+        self.l_count.pack(side="left", padx=(8, 0))
+
+        self._load(self.s)
+        self.finish(self._ok)
+
+    def _num(self, parent, row, label, key, unit):
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=2)
+        var = tk.StringVar()
+        ttk.Entry(parent, textvariable=var, width=12).grid(row=row, column=1, sticky="w", padx=(8, 4), pady=2)
+        ttk.Label(parent, text=unit, style="Hint.TLabel").grid(row=row, column=2, sticky="w")
+        var.trace_add("write", lambda *a: self._update())
+        self.v[key] = var
+        return row + 1
+
+    def _load(self, s: TreeSettings):
+        self._loading = True
         for k, var in self.v.items():
             val = getattr(s, k)
-            if k == "limp":
-                var.set(self.limp_names[val])
-            elif k == "postflop":
-                var.set(self.post_names[val])
-            elif k == "model":
-                var.set(self.model_names[val])
-            elif k == "ante_type":
-                var.set(self.ante_names[val])
-            elif k == "allin_threshold":
+            if k == "allin_threshold":
                 var.set(f"{val * 100:g}")
-            elif k == "position_opens":
-                var.set("; ".join(f"{a}={_fmt_list(b)}" for a, b in val.items()))
             elif isinstance(val, list):
                 var.set(_fmt_list(val))
             elif isinstance(val, bool):
                 var.set(val)
+            elif isinstance(val, float):
+                var.set(f"{val:g}")
             else:
-                var.set(f"{val:g}" if isinstance(val, float) else str(val))
+                var.set(str(val))
+        for pos, var in self.v_pos.items():
+            var.set(_fmt_list(s.position_opens.get(pos, [])))
+        self._loading = False
+        self._update()
+
+    def _preset(self, _e=None):
+        name = self.v_preset.get()
+        self.l_preset.configure(text=PRESET_INFO.get(name, ""))
+        try:
+            base = self._read()
+        except ValueError:
+            base = self.s
+        self._load(preset_settings(name, base))
+
+    def _read(self) -> TreeSettings:
+        v = self.v
+        s = TreeSettings.from_dict(self.s.to_dict())
+        for k in ("limp", "postflop", "model", "ante_type"):
+            setattr(s, k, v[k].get())
+        for k in ("open_sizes", "sb_open_sizes", "iso_sizes", "threebet_ip", "threebet_oop", "fourbet", "limp_raise"):
+            setattr(s, k, _floats(v[k].get()))
+        s.iso_per_limper = float(v["iso_per_limper"].get() or 0)
+        s.threebet_per_caller = float(v["threebet_per_caller"].get() or 0)
+        s.max_raises = max(0, int(float(v["max_raises"].get())))
+        s.allin_threshold = float(v["allin_threshold"].get()) / 100
+        s.max_players = max(2, min(5, int(float(v["max_players"].get()))))
+        for k in ("allow_limp_raise", "allow_cold_call", "allin"):
+            setattr(s, k, bool(v[k].get()))
+        s.position_opens = {pos: _floats(var.get()) for pos, var in self.v_pos.items() if var.get().strip()}
+        return s
+
+    def _update(self):
+        if getattr(self, "_loading", False):
+            return
+        try:
+            s = self._read()
+        except ValueError:
+            self.l_example.configure(text="Some numbers can't be read yet.")
+            return
+        self.l_count.configure(text="")
+        lines = []
+        if s.max_raises == 0:
+            lines.append("Every player folds or goes all-in (calls of an all-in are allowed).")
+        else:
+            op = s.open_sizes[0] if s.open_sizes else None
+            if op:
+                line = f"A player opens to {op:g}bb"
+                if s.max_raises >= 2:
+                    tb = (s.threebet_ip or [None])[0]
+                    tbo = (s.threebet_oop or [None])[0]
+                    if tb:
+                        line += f" → a player behind 3-bets to {tb * op:g}bb ({tb:g}×)"
+                    if tbo:
+                        line += f"; a blind 3-bets to {tbo * op:g}bb ({tbo:g}×)"
+                    if s.max_raises >= 3 and s.fourbet and tb:
+                        line += f" → the opener 4-bets to {s.fourbet[0] * tb * op:.1f}bb ({s.fourbet[0]:g}×)"
+                lines.append(line + ".")
+            else:
+                lines.append("Opens are all-in only.")
+            if s.limp != "none" and s.iso_sizes:
+                lp = "The SB limps" if s.limp == "sb" else "A player limps"
+                iso = s.iso_sizes[0] + s.iso_per_limper
+                line = f"{lp} → the BB raises to {iso:g}bb ({s.iso_sizes[0]:g} + {s.iso_per_limper:g} per limper)"
+                if s.allow_limp_raise and s.limp_raise:
+                    line += f" → the limper limp-raises to {s.limp_raise[0] * iso:g}bb"
+                lines.append(line + ".")
+        lines.append(f"Any raise putting in {s.allin_threshold * 100:g}% or more of a stack becomes all-in"
+                     + (", and all-in is always available." if s.allin else "."))
+        lines.append(f"At most {s.max_players} players call into one pot.")
+        self.l_example.configure(text="\n".join(lines))
+
+    def _count(self):
+        if not self.count_nodes:
+            return
+        try:
+            s = self._read()
+        except ValueError as exc:
+            self.l_count.configure(text=f"Check the numbers: {exc}")
+            return
+        self.l_count.configure(text="Counting...")
+        self.update_idletasks()
+        self.l_count.configure(text=self.count_nodes(s))
+
+    def _edit_er(self):
+        ERDialog(self, self.er, lambda er: self.er.update(er))
 
     def _ok(self):
-        v = self.v
         try:
-            s = self.s
-            inv = lambda d, x: next(k for k, y in d.items() if y == x)  # noqa: E731
-            s.limp = inv(self.limp_names, v["limp"].get())
-            s.postflop = inv(self.post_names, v["postflop"].get())
-            s.model = inv(self.model_names, v["model"].get())
-            s.ante_type = inv(self.ante_names, v["ante_type"].get())
-            for k in ("open_sizes", "sb_open_sizes", "iso_sizes", "threebet_ip", "threebet_oop", "fourbet", "limp_raise"):
-                setattr(s, k, _floats(v[k].get()))
-            s.iso_per_limper = float(v["iso_per_limper"].get() or 0)
-            s.threebet_per_caller = float(v["threebet_per_caller"].get() or 0)
-            s.max_raises = int(v["max_raises"].get())
-            s.allin_threshold = float(v["allin_threshold"].get()) / 100
-            s.max_players = max(2, min(5, int(v["max_players"].get())))
-            for k in ("allow_limp_raise", "allow_cold_call", "allin"):
-                setattr(s, k, bool(v[k].get()))
-            po = {}
-            for part in v["position_opens"].get().split(";"):
-                if "=" in part:
-                    pos, sizes = part.split("=", 1)
-                    po[pos.strip().upper()] = _floats(sizes)
-            s.position_opens = po
-        except (ValueError, StopIteration) as exc:
+            s = self._read()
+        except ValueError as exc:
             messagebox.showwarning("Tree settings", f"Check the numbers: {exc}", parent=self)
             return
         self.destroy()
-        self.on_ok(s)
+        self.on_ok(s, self.er)
 
 
-class SolverDialog(tk.Toplevel):
-    def __init__(self, master, ss: SolveSettings, er: dict, on_ok):
-        super().__init__(master)
-        self.title("Solver settings")
-        self.transient(master)
-        self.resizable(False, False)
+class ERDialog(_Dialog):
+    def __init__(self, master, er: dict, on_ok):
+        super().__init__(master, "Equity realisation")
         self.on_ok = on_ok
-        fr = ttk.Frame(self, padding=12)
-        fr.pack(fill="both", expand=True)
-        self.v = {}
-        rows = [("Max iterations", "iterations", ss.iterations, ""),
-                ("Stop at Nash distance (% of pool)", "target_pct", ss.target_pct, "chip EV: bb per 100 hands"),
-                ("Multiway deals per pot per iteration", "samples", ss.samples, "more = steadier 3-way spots"),
-                ("Multiway deals for final EVs", "eval_samples", ss.eval_samples, ""),
-                ("Check distance every (iterations)", "check_every", ss.check_every, ""),
-                ("Big-field ICM trials", "icm_trials", ss.icm_trials, "only when > 13 players are left"),
-                ("Threads (0 = all cores)", "threads", ss.threads, "")]
-        for r, (label, key, val, hint) in enumerate(rows):
-            ttk.Label(fr, text=label).grid(row=r, column=0, sticky="w", pady=2)
-            var = tk.StringVar(value=f"{val:g}" if isinstance(val, float) else str(val))
-            ttk.Entry(fr, textvariable=var, width=10).grid(row=r, column=1, sticky="w", padx=(8, 0), pady=2)
-            if hint:
-                ttk.Label(fr, text=hint, foreground="#666666").grid(row=r, column=2, sticky="w", padx=(8, 0))
-            self.v[key] = var
-        r = len(rows)
-        lf = ttk.LabelFrame(fr, text="Equity realisation (share of raw equity realised postflop)", padding=8)
-        lf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        ttk.Label(lf, text="In position").grid(row=0, column=1)
-        ttk.Label(lf, text="Out of position").grid(row=0, column=2)
+        f = self.section(self.body, "Share of raw equity each hand realises postflop", 0, 0)
+        self.hint(f, "100 = gets its full equity. In position usually realises more (90-110), out of position "
+                     "less (60-90). Only used when the postflop model is equity realisation.", 0, wrap=380)
+        ttk.Label(f, text="In position %").grid(row=1, column=1)
+        ttk.Label(f, text="Out of position %").grid(row=1, column=2)
         self.er = {}
         for i, cat in enumerate(cards.ER_CATEGORIES):
             ip, oop = er.get(cat, cards.ER_DEFAULTS[cat])
-            ttk.Label(lf, text=cat).grid(row=i + 1, column=0, sticky="w", pady=1)
+            ttk.Label(f, text=cat).grid(row=i + 2, column=0, sticky="w", pady=1)
             a, b = tk.StringVar(value=f"{ip * 100:g}"), tk.StringVar(value=f"{oop * 100:g}")
-            ttk.Entry(lf, textvariable=a, width=7).grid(row=i + 1, column=1, padx=6)
-            ttk.Entry(lf, textvariable=b, width=7).grid(row=i + 1, column=2, padx=6)
+            ttk.Entry(f, textvariable=a, width=7).grid(row=i + 2, column=1, padx=6)
+            ttk.Entry(f, textvariable=b, width=7).grid(row=i + 2, column=2, padx=6)
             self.er[cat] = (a, b)
-        ttk.Button(lf, text="Defaults", command=self._defaults).grid(row=len(cards.ER_CATEGORIES) + 1, column=0,
-                                                                   sticky="w", pady=(6, 0))
-        bt = ttk.Frame(fr)
-        bt.grid(row=r + 1, column=0, columnspan=3, sticky="e", pady=(10, 0))
-        ttk.Button(bt, text="OK", command=lambda: self._ok(ss)).pack(side="left")
-        ttk.Button(bt, text="Cancel", command=self.destroy).pack(side="left", padx=(6, 0))
-        self.grab_set()
+        ttk.Button(f, text="Defaults", command=self._defaults).grid(row=len(cards.ER_CATEGORIES) + 2, column=0,
+                                                                  sticky="w", pady=(6, 0))
+        self.finish(self._ok)
 
     def _defaults(self):
         for cat, (a, b) in self.er.items():
@@ -324,19 +488,92 @@ class SolverDialog(tk.Toplevel):
             a.set(f"{ip * 100:g}")
             b.set(f"{oop * 100:g}")
 
-    def _ok(self, ss):
+    def _ok(self):
+        try:
+            er = {cat: (float(a.get()) / 100, float(b.get()) / 100) for cat, (a, b) in self.er.items()}
+        except ValueError as exc:
+            messagebox.showwarning("Equity realisation", f"Check the numbers: {exc}", parent=self)
+            return
+        self.destroy()
+        self.on_ok(er)
+
+
+class SolverDialog(_Dialog):
+    def __init__(self, master, ss: SolveSettings, on_ok):
+        super().__init__(master, "Solver settings: accuracy and speed")
+        self.on_ok = on_ok
+        b = self.body
+        f = self.section(b, "Accuracy", 0, 0)
+        self.hint(f, "The solver plays the hand against itself over and over until nobody can gain much by "
+                     "changing their strategy. \"Nash distance\" is the most any player could still gain, as a % "
+                     "of the prize money left (chip EV: big blinds per 100 hands). Lower = more exact, slower.", 0,
+                  wrap=420)
+        self.v_mode = tk.StringVar(value=accuracy_name(ss))
+        for i, name in enumerate(list(ACCURACY) + ["Custom"]):
+            ttk.Radiobutton(f, text=name, value=name, variable=self.v_mode, command=self._mode).grid(
+                row=1 + i, column=0, sticky="w")
+            ttk.Label(f, text=ACCURACY_INFO[name], style="Hint.TLabel").grid(row=1 + i, column=1, sticky="w")
+        f = self.section(b, "Speed", 1, 0)
+        ttk.Label(f, text="CPU cores to use").grid(row=0, column=0, sticky="w")
+        self.v_threads = tk.StringVar(value=str(ss.threads))
+        ttk.Spinbox(f, from_=0, to=64, width=5, textvariable=self.v_threads).grid(row=0, column=1, sticky="w", padx=8)
+        ttk.Label(f, text="0 = all cores", style="Hint.TLabel").grid(row=0, column=2, sticky="w")
+        self.v_adv = tk.BooleanVar(value=accuracy_name(ss) == "Custom")
+        ttk.Checkbutton(b, text="Show advanced numbers", variable=self.v_adv, command=self._adv).grid(
+            row=2, column=0, sticky="w", padx=4, pady=(4, 0))
+        self.f_adv = self.section(b, "Advanced", 3, 0)
+        self.v = {}
+        rows = [("Max iterations", "iterations", ss.iterations, "upper limit; it usually stops earlier"),
+                ("Stop at Nash distance %", "target_pct", ss.target_pct, ""),
+                ("Multiway deals per pot, per iteration", "samples", ss.samples, "3+ player pots are sampled"),
+                ("Multiway deals for the final EVs", "eval_samples", ss.eval_samples, ""),
+                ("Measure the distance every", "check_every", ss.check_every, "iterations"),
+                ("Big-field ICM trials", "icm_trials", ss.icm_trials, "only when more than 13 players are left")]
+        for r, (label, key, val, hint) in enumerate(rows):
+            ttk.Label(self.f_adv, text=label).grid(row=r, column=0, sticky="w", pady=2)
+            var = tk.StringVar(value=f"{val:g}" if isinstance(val, float) else str(val))
+            ttk.Entry(self.f_adv, textvariable=var, width=10).grid(row=r, column=1, sticky="w", padx=8, pady=2)
+            ttk.Label(self.f_adv, text=hint, style="Hint.TLabel").grid(row=r, column=2, sticky="w")
+            var.trace_add("write", lambda *a: self._typed())
+            self.v[key] = var
+        self._adv()
+        self.finish(self._ok)
+
+    def _mode(self):
+        d = ACCURACY.get(self.v_mode.get())
+        if d:
+            self._setting = True
+            for k, val in d.items():
+                self.v[k].set(f"{val:g}" if isinstance(val, float) else str(val))
+            self._setting = False
+        else:
+            self.v_adv.set(True)
+            self._adv()
+
+    def _typed(self):
+        if not getattr(self, "_setting", False):
+            self.v_mode.set("Custom")
+
+    def _adv(self):
+        if self.v_adv.get():
+            self.f_adv.grid()
+        else:
+            self.f_adv.grid_remove()
+
+    def _ok(self):
         try:
             new = SolveSettings(
-                iterations=int(self.v["iterations"].get()), target_pct=float(self.v["target_pct"].get()),
-                samples=max(4, int(self.v["samples"].get())), eval_samples=max(16, int(self.v["eval_samples"].get())),
-                check_every=max(5, int(self.v["check_every"].get())), icm_trials=max(1000, int(self.v["icm_trials"].get())),
-                threads=max(0, int(self.v["threads"].get())))
-            er = {cat: (float(a.get()) / 100, float(b.get()) / 100) for cat, (a, b) in self.er.items()}
+                iterations=int(float(self.v["iterations"].get())), target_pct=float(self.v["target_pct"].get()),
+                samples=max(4, int(float(self.v["samples"].get()))),
+                eval_samples=max(16, int(float(self.v["eval_samples"].get()))),
+                check_every=max(5, int(float(self.v["check_every"].get()))),
+                icm_trials=max(1000, int(float(self.v["icm_trials"].get()))),
+                threads=max(0, int(float(self.v_threads.get() or 0))))
         except ValueError as exc:
             messagebox.showwarning("Solver settings", f"Check the numbers: {exc}", parent=self)
             return
         self.destroy()
-        self.on_ok(new, er)
+        self.on_ok(new)
 
 
 # ---------------------------------------------------------------- the tab
@@ -360,28 +597,37 @@ class SolverTab(ttk.Frame):
         self.paint_set: set[int] = set()
         self._t0 = 0.0
         self._build()
+        self._show_summary()
         self.after(100, self._poll)
 
     # ---------------------------------------------------------- layout
     def _build(self):
         top = ttk.Frame(self)
-        top.pack(fill="x", pady=(0, 6))
+        top.pack(fill="x", pady=(0, 2))
         ttk.Label(top, text="Tree").pack(side="left")
         self.v_preset = tk.StringVar(value="Standard (open, 3-bet, shove)")
         cb = ttk.Combobox(top, textvariable=self.v_preset, values=list(TREE_PRESETS) + ["Custom"], state="readonly",
-                          width=28)
-        cb.pack(side="left", padx=(4, 6))
+                          width=27)
+        cb.pack(side="left", padx=(4, 4))
         cb.bind("<<ComboboxSelected>>", self._preset_picked)
-        ttk.Button(top, text="Tree settings...", command=self.edit_tree).pack(side="left")
-        ttk.Button(top, text="Solver settings...", command=self.edit_solver).pack(side="left", padx=(6, 12))
+        ttk.Button(top, text="Edit tree...", command=self.edit_tree).pack(side="left")
+        ttk.Label(top, text="Accuracy").pack(side="left", padx=(12, 0))
+        self.v_acc = tk.StringVar(value="Normal")
+        cba = ttk.Combobox(top, textvariable=self.v_acc, values=list(ACCURACY) + ["Custom"], state="readonly", width=8)
+        cba.pack(side="left", padx=(4, 4))
+        cba.bind("<<ComboboxSelected>>", self._acc_picked)
+        ttk.Button(top, text="More...", command=self.edit_solver).pack(side="left", padx=(0, 12))
         self.b_solve = ttk.Button(top, text="Solve", style="Big.TButton", command=self.solve)
         self.b_solve.pack(side="left")
         self.b_stop = ttk.Button(top, text="Stop", command=self.stop, state="disabled")
         self.b_stop.pack(side="left", padx=(6, 0))
-        self.pb = ttk.Progressbar(top, length=160, maximum=1000)
-        self.pb.pack(side="left", padx=(12, 6))
-        self.l_prog = ttk.Label(top, text="", style="Hint.TLabel")
-        self.l_prog.pack(side="left", fill="x", expand=True)
+        self.pb = ttk.Progressbar(top, length=140, maximum=1000)
+        self.pb.pack(side="left", padx=(12, 0), fill="x", expand=True)
+        self.l_summary = ttk.Label(self, text="", style="Hint.TLabel", wraplength=900, justify="left")
+        self.l_summary.pack(fill="x", pady=(2, 0))
+        self.l_prog = ttk.Label(self, text="")
+        self.l_prog.pack(fill="x", pady=(0, 6))
+        self.bind("<Configure>", lambda e: self.l_summary.configure(wraplength=max(300, e.width - 20)))
 
         # action line
         self.f_line = ttk.Frame(self)
@@ -525,18 +771,54 @@ class SolverTab(ttk.Frame):
         name = self.v_preset.get()
         if name in TREE_PRESETS:
             self.tree_settings = preset_settings(name, self.tree_settings)
+        self._show_summary()
+
+    def _acc_picked(self, _e=None):
+        d = ACCURACY.get(self.v_acc.get())
+        if d:
+            for k, v in d.items():
+                setattr(self.solve_settings, k, v)
+        else:
+            self.edit_solver()
+        self._show_summary()
+
+    def _show_summary(self):
+        self.l_summary.configure(text=tree_summary(self.tree_settings) + " · "
+                                 + ACCURACY_INFO.get(accuracy_name(self.solve_settings), ""))
+        self.v_acc.set(accuracy_name(self.solve_settings))
+
+    def _count_nodes(self, settings: TreeSettings) -> str:
+        from ..solver.tree import Spot, Tree
+        t = self.app.t
+        if t.validate():
+            return "Fix the spot first: " + " ".join(t.validate())
+        try:
+            tr = Tree(Spot([p.name for p in t.table], t.positions(), [p.stack for p in t.table],
+                           t.sb, t.bb, t.ante), settings)
+        except TreeTooBig as exc:
+            return str(exc)
+        n = len(tr.nodes)
+        size = "small: seconds" if n < 5_000 else ("medium: about a minute" if n < 60_000 else
+                                                    "large: several minutes or more")
+        return f"{n:,} decision points for this table ({size})."
 
     def edit_tree(self):
-        def ok(s):
+        def ok(s, er):
             self.tree_settings = s
-            self.v_preset.set("Custom")
-        TreeDialog(self.winfo_toplevel(), self.tree_settings, ok)
+            self.er_factors = er
+            match = next((name for name in TREE_PRESETS
+                          if preset_settings(name, s).to_dict() == s.to_dict()), "Custom")
+            self.v_preset.set(match)
+            self._show_summary()
+        TreeDialog(self.winfo_toplevel(), self.tree_settings, self.er_factors, self.app.t.positions_in_order(),
+                   ok, count_nodes=self._count_nodes)
 
     def edit_solver(self):
-        def ok(ss, er):
+        def ok(ss):
             self.solve_settings = ss
-            self.er_factors = er
-        SolverDialog(self.winfo_toplevel(), self.solve_settings, self.er_factors, ok)
+            self._show_summary()
+        SolverDialog(self.winfo_toplevel(), self.solve_settings, ok)
+        self._show_summary()
 
     def signature(self) -> str:
         t = json.loads(self.app.t.to_json())
@@ -567,6 +849,7 @@ class SolverTab(ttk.Frame):
             known = set(SolveSettings.__dataclass_fields__)
             self.solve_settings = SolveSettings(**{k: v for k, v in ss.items() if k in known})
             self.saved_locks = d.get("locks") or []
+        self._show_summary()
         self.refresh()
 
     # ---------------------------------------------------------- solving
