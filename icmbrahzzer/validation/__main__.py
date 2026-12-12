@@ -77,8 +77,9 @@ def golden_section(quick: bool, solve: SolveSettings) -> dict:
         if g:
             row.update(golden.compare(g, snap))
         out[name] = row
-        extra = (f"  range diff ≤ {row['worst_range_diff_pts']:.2f} pts, avg strategy diff "
-                 f"{row['avg_strategy_diff_pct']:.2f}%, EV diff {row['max_ev_diff_pct_pool']:.3f}% pool") if g else \
+        extra = (f"\n      {row['nodes_matched']} nodes compared · EV cost of differences: worst "
+                 f"{row['worst_ev_gap_pct_pool']:.3f}% pool, mean {row['mean_ev_gap_pct_pool']:.4f}% · range diff "
+                 f"≤ {row['worst_range_diff_pts']:.1f} pts, avg {row['avg_strategy_diff_pct']:.2f}%") if g else \
             "  (no golden file yet)"
         print(f"   {name:<22} {row['nodes']:>7,} nodes  {r.iterations:>5} its  {dt:7.1f}s  "
               f"Nash dist {row['nash_distance_pct']:.4f}%{extra}")
@@ -90,8 +91,9 @@ def update_golden(names):
         if names and name not in names:
             continue
         print(f"solving {name} at golden precision...", flush=True)
-        s, r, dt = golden.solve_spot(spec, spec.get("golden", golden.GOLDEN_SOLVE))
-        golden.save(name, spec, golden.snapshot(s, r), dt)
+        solve = spec.get("golden", golden.GOLDEN_SOLVE)
+        s, r, dt = golden.solve_spot(spec, solve)
+        golden.save(name, spec, golden.snapshot(s, r), dt, solve)
         print(f"   {r.iterations} iterations, {dt:.0f}s, Nash distance {s.distance_pct(r):.4f}%")
 
 

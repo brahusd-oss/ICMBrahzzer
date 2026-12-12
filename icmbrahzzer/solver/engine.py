@@ -81,6 +81,8 @@ def _bind(lib):
         "eng_get_cnt": (None, [f]),
         "sv_create": (vp, [i, i, ip, ip, ip, ip, i, ip, ip, i, ip, ip, ip, ip, ip, i, d, i, u64]),
         "sv_slots": (C.c_size_t, [vp]),
+        "sv_set_multiway": (None, [vp, i, i, i]),
+        "sv_set_dcfr": (None, [vp, C.c_double, C.c_double, C.c_double, i]),
         "sv_free": (None, [vp]),
         "sv_set_lock": (None, [vp, i, f, ub]),
         "sv_clear_locks": (None, [vp]),
@@ -89,6 +91,7 @@ def _bind(lib):
         "sv_evaluate": (None, [vp, i, f, f, f, d, d]),
         "sv_iterations": (i, [vp]),
         "sv_set_threads": (i, [vp, i]),
+        "sv_debug_terminal": (None, [vp, i, f, i, i, d]),
     }
     for name, (res, args) in sig.items():
         fn = getattr(lib, name)

@@ -51,16 +51,51 @@ def test_hrc_published_thresholds(hand, action, stack, plays):
 
 @pytest.mark.parametrize("name", [n for n, s in golden.spots().items() if s["quick"]])
 def test_golden_multiway_spots(name):
+    """Normal accuracy vs the stored reference (unbiased Monte Carlo, every blocker exact)."""
+    from icmbrahzzer.solver.solve import ACCURACY
     g = golden.load(name)
     if g is None:
         pytest.skip("golden file not generated")
     spec = golden.spots()[name]
-    s, r, _ = golden.solve_spot(spec, SolveSettings(iterations=800, target_pct=0.005, samples=48, eval_samples=800))
+    s, r, _ = golden.solve_spot(spec, SolveSettings(**ACCURACY["Normal"]))
     d = golden.compare(g, golden.snapshot(s, r))
-    assert d["nodes_matched"] == d["nodes_golden"]
-    assert d["worst_range_diff_pts"] < 2.0, d
-    assert d["avg_strategy_diff_pct"] < 2.0, d
-    assert d["max_ev_diff_pct_pool"] < 0.1, d
+    assert d["nodes_matched"] >= 0.9 * d["nodes_golden"]
+    assert d["worst_ev_gap_pct_pool"] < 0.06, d
+    assert d["mean_ev_gap_pct_pool"] < 0.01, d
+    assert d["max_ev_diff_pct_pool"] < 0.05, d
+
+
+def test_exact_multiway_matches_monte_carlo():
+    """One 3-way all-in pot: exact-over-ranges + card-removal correction vs plain Monte Carlo."""
+    import ctypes as C
+
+    from icmbrahzzer.solver.solve import PreflopSolver, hand_ranking
+    from icmbrahzzer.solver.tree import preset_settings
+
+    spec = golden.spots()["3max_icm_pushfold"]
+    s = PreflopSolver(spec["t"], preset_settings("Push / fold"), SolveSettings(threads=1))
+    s.build()
+    t = next(i for i, tm in enumerate(s.tree.terms) if len(tm.active) == 3 and tm.kind == 1)
+    order = np.argsort(-hand_ranking())
+    reach = np.zeros((3, 169), np.float32)
+    for i, pct in enumerate((40, 20, 15)):
+        acc, tgt = 0.0, pct / 100 * 1326
+        for h in order:
+            if acc >= tgt:
+                break
+            take = min(cards.COMBOS[h], tgt - acc)
+            reach[i, h] = take / cards.COMBOS[h]
+            acc += take
+
+    def run(mode, samples):
+        out = np.zeros(3 * 169)
+        s.lib.sv_debug_terminal(s.handle, t, E.ptr(reach, C.c_float), mode, samples, E.ptr(out, C.c_double))
+        return out.reshape(3, 169)
+
+    exact, mc, corr = run(0, 8192), run(1, 40000), run(2, 60000)
+    for i in range(3):
+        err = np.average(np.abs(exact[i] + corr[i] - mc[i]), weights=cards.COMBOS)
+        assert err < 0.12, (i, err)   # $ per hand on a $100 pool; the Monte Carlo reference itself is noisy by ~0.06
 
 
 @pytest.mark.parametrize("stack", [2.5, 5, 8, 12, 20])

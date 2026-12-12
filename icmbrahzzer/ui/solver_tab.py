@@ -521,8 +521,11 @@ class SolverDialog(_Dialog):
         rows = [("Max iterations", "iterations", ss.iterations, "upper limit; it usually stops earlier"),
                 ("Min iterations", "min_iterations", ss.min_iterations, "never stops before this"),
                 ("Stop at Nash distance %", "target_pct", ss.target_pct, ""),
-                ("Multiway deals per pot, per iteration", "samples", ss.samples, "3+ player pots are sampled"),
-                ("Multiway deals for the final EVs", "eval_samples", ss.eval_samples, ""),
+                ("Boards per 3+ player pot, per iteration", "samples", ss.samples,
+                 "every range is counted exactly on each board"),
+                ("Boards per 3+ player pot for the final EVs", "eval_samples", ss.eval_samples, ""),
+                ("Deals per card-removal refresh", "blocker_deals", ss.blocker_deals,
+                 "blockers between your hand and theirs"),
                 ("Measure the distance every", "check_every", ss.check_every, "iterations"),
                 ("Big-field ICM trials", "icm_trials", ss.icm_trials, "only when more than 13 players are left")]
         for r, (label, key, val, hint) in enumerate(rows):
@@ -561,8 +564,9 @@ class SolverDialog(_Dialog):
             new = SolveSettings(
                 iterations=int(float(self.v["iterations"].get())), target_pct=float(self.v["target_pct"].get()),
                 min_iterations=max(0, int(float(self.v["min_iterations"].get()))),
-                samples=max(4, int(float(self.v["samples"].get()))),
+                samples=max(2, int(float(self.v["samples"].get()))),
                 eval_samples=max(16, int(float(self.v["eval_samples"].get()))),
+                blocker_deals=max(4, int(float(self.v["blocker_deals"].get()))),
                 check_every=max(5, int(float(self.v["check_every"].get()))),
                 icm_trials=max(1000, int(float(self.v["icm_trials"].get()))),
                 threads=max(0, int(float(self.v_threads.get() or 0))))

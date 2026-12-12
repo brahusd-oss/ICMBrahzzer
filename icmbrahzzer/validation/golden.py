@@ -46,17 +46,20 @@ def spots() -> dict[str, dict]:
             desc="6 left final table (pays 30/20/14/10/8/6 of 100), 30/18/45/12/25/20bb, standard tree",
             t=_t([30, 18, 45, 12, 25, 20], [30, 20, 14, 10, 8, 6], 6, 6), preset="Standard (open, 3-bet, shove)",
             quick=False,
-            golden=SolveSettings(iterations=1500, target_pct=0.0, samples=64, eval_samples=1600, check_every=500)),
+            golden=SolveSettings(iterations=2000, target_pct=0.0, samples=32, eval_samples=512, blocker_deals=96,
+                                 check_every=1000)),
         "9max_ft_standard": dict(
             desc="The app's sample 9-handed final table, standard tree", t=example_final_table(),
             preset="Standard (open, 3-bet, shove)", quick=False,
-            golden=SolveSettings(iterations=500, target_pct=0.0, samples=48, eval_samples=1200, check_every=250)),
+            golden=SolveSettings(iterations=900, target_pct=0.0, samples=24, eval_samples=512, blocker_deals=64,
+                                 check_every=1000)),
     }
 
 
 # references run their full iteration count (no early stop: the Nash distance can be tiny while rarely
 # reached nodes are still moving)
-GOLDEN_SOLVE = SolveSettings(iterations=3000, target_pct=0.0, samples=64, eval_samples=1600, check_every=500)
+GOLDEN_SOLVE = SolveSettings(iterations=3000, target_pct=0.0, samples=60, eval_samples=3000, check_every=1000,
+                             multiway="mc")
 
 
 def solve_spot(spec: dict, solve: SolveSettings, tree: TreeSettings | None = None) -> tuple[PreflopSolver, object, float]:
@@ -67,72 +70,107 @@ def solve_spot(spec: dict, solve: SolveSettings, tree: TreeSettings | None = Non
     return s, r, time.perf_counter() - t0
 
 
-def snapshot(s: PreflopSolver, r, min_mass: float = 0.01, max_depth: int = 5) -> dict:
+def snapshot(s: PreflopSolver, r, min_mass: float = 0.01) -> dict:
     """The parts of a solution worth comparing: every node the player to act reaches with
-    at least ``min_mass`` of their hands, up to ``max_depth`` actions deep."""
-    tr = s.tree
+    at least ``min_mass`` of their hands (any depth), with strategy, reach and action EVs."""
     nodes = []
-    for nd in tr.nodes:
+    for nd in s.tree.nodes:
         if nd.terminal >= 0:
-            continue
-        path = s.node_path(nd.id)
-        if len(path) > max_depth:
             continue
         reach = r.reach[nd.id]
         mass = float((cards.COMBOS * reach).sum() / cards.COMBOS.sum())
         if mass < min_mass:
             continue
         nodes.append({
-            "path": path, "actions": list(nd.actions), "mass": round(mass, 5),
-            "range_pct": [round(cards.range_pct(r.strategy[nd.id][i], reach), 3) for i in range(len(nd.actions))],
-            "freq": np.round(r.strategy[nd.id], 3).tolist(),
-            "reach": np.round(reach, 4).tolist(),
+            "path": s.node_path(nd.id), "actions": list(nd.actions), "mass": mass,
+            "range_pct": [cards.range_pct(r.strategy[nd.id][i], reach) for i in range(len(nd.actions))],
+            "freq": np.asarray(r.strategy[nd.id], dtype=np.float32),
+            "reach": np.asarray(reach, dtype=np.float32),
+            "ev": np.asarray(r.ev[nd.id], dtype=np.float32),
         })
-    pool = s.pool
-    return {"root_ev": [round(float(x), 4) for x in r.root_ev], "pool": pool,
-            "nash_distance_pct": round(s.distance_pct(r), 5), "iterations": r.iterations, "nodes": nodes}
+    return {"root_ev": [float(x) for x in r.root_ev], "pool": s.pool,
+            "nash_distance_pct": s.distance_pct(r), "iterations": r.iterations, "nodes": nodes}
 
 
 def compare(golden: dict, now: dict) -> dict:
-    """Differences between a stored snapshot and a new one."""
+    """How far a new solution is from a stored one.
+
+    * range differences (percentage points of the acting player's range), and
+    * EV gap: how much worse the new strategy does than the stored one, judged by the
+      stored EVs, per hand reaching the node, in % of the prize pool.  Differences
+      between equally good actions cost nothing here.
+    """
     by_path = {tuple(n["path"]): n for n in now["nodes"]}
-    worst_pct = 0.0
-    worst_node = ""
+    worst_pct, worst_node = 0.0, ""
+    worst_gap, gap_node = 0.0, ""
+    gaps = []
     num = den = 0.0
     matched = 0
+    pool = golden["pool"] or 1.0
     for g in golden["nodes"]:
         n = by_path.get(tuple(g["path"]))
-        if n is None or n["actions"] != g["actions"]:
+        if n is None or list(n["actions"]) != list(g["actions"]):
             continue
         matched += 1
         for i, a in enumerate(g["actions"]):
             d = abs(n["range_pct"][i] - g["range_pct"][i])
             if d > worst_pct:
                 worst_pct, worst_node = d, " · ".join(g["path"]) + f" → {a}"
-        w = cards.COMBOS * np.asarray(g["reach"])
-        diff = np.abs(np.asarray(n["freq"]) - np.asarray(g["freq"])).sum(axis=0) / 2
-        num += float((w * diff).sum())
+        w = cards.COMBOS * np.asarray(g["reach"], dtype=float)
+        fg, fn = np.asarray(g["freq"], dtype=float), np.asarray(n["freq"], dtype=float)
+        num += float((w * (np.abs(fn - fg).sum(axis=0) / 2)).sum())
         den += float(w.sum())
+        ev = np.asarray(g["ev"], dtype=float)
+        if np.isfinite(ev).any() and w.sum() > 0:
+            ev = np.nan_to_num(ev, nan=-1e9)
+            best = ev.max(axis=0)
+            loss_new = (w * (best - (fn * ev).sum(axis=0))).sum() / w.sum()
+            loss_old = (w * (best - (fg * ev).sum(axis=0))).sum() / w.sum()
+            gap = max(0.0, float(loss_new - loss_old)) * 100 / pool
+            gaps.append(gap)
+            if gap > worst_gap:
+                worst_gap, gap_node = gap, " · ".join(g["path"])
     ev_diff = max(abs(a - b) for a, b in zip(golden["root_ev"], now["root_ev"]))
     return {
         "nodes_matched": matched, "nodes_golden": len(golden["nodes"]),
         "worst_range_diff_pts": round(worst_pct, 3), "worst_at": worst_node,
         "avg_strategy_diff_pct": round(100 * num / den, 3) if den else 0.0,
-        "max_ev_diff_pct_pool": round(100 * ev_diff / golden["pool"], 4) if golden["pool"] else 0.0,
+        "worst_ev_gap_pct_pool": round(worst_gap, 4), "worst_ev_gap_at": gap_node,
+        "mean_ev_gap_pct_pool": round(float(np.mean(gaps)), 5) if gaps else 0.0,
+        "max_ev_diff_pct_pool": round(100 * ev_diff / pool, 4),
     }
 
 
 def path_for(name: str) -> Path:
-    return DATA / f"{name}.json"
+    return DATA / f"{name}.npz"
 
 
 def load(name: str) -> dict | None:
     p = path_for(name)
-    return json.loads(p.read_text()) if p.exists() else None
+    if not p.exists():
+        return None
+    z = np.load(p, allow_pickle=False)
+    meta = json.loads(str(z["meta"]))
+    nodes = []
+    for i, nd in enumerate(meta["nodes"]):
+        nodes.append({**nd, "freq": z[f"f{i}"], "reach": z[f"r{i}"], "ev": z[f"e{i}"]})
+    meta["nodes"] = nodes
+    return meta
 
 
-def save(name: str, spec: dict, snap: dict, seconds: float):
+def save(name: str, spec: dict, snap: dict, seconds: float, solve: SolveSettings):
     DATA.mkdir(parents=True, exist_ok=True)
-    out = {"name": name, "description": spec["desc"], "preset": spec["preset"],
-           "solve": spec.get("golden", GOLDEN_SOLVE).__dict__, "seconds": round(seconds, 1), **snap}
-    path_for(name).write_text(json.dumps(out, separators=(",", ":")))
+    arrays = {}
+    nodes = []
+    for i, nd in enumerate(snap["nodes"]):
+        arrays[f"f{i}"] = nd["freq"].astype(np.float16)
+        arrays[f"r{i}"] = nd["reach"].astype(np.float16)
+        arrays[f"e{i}"] = nd["ev"].astype(np.float32)
+        nodes.append({k: v for k, v in nd.items() if k not in ("freq", "reach", "ev")})
+    meta = {"name": name, "description": spec["desc"], "preset": spec["preset"],
+            "solve": {k: (list(v) if isinstance(v, tuple) else v) for k, v in solve.__dict__.items()},
+            "seconds": round(seconds, 1), **{k: v for k, v in snap.items() if k != "nodes"}, "nodes": nodes}
+    np.savez_compressed(path_for(name), meta=np.array(json.dumps(meta)), **arrays)
+    old = DATA / f"{name}.json"
+    if old.exists():
+        old.unlink()

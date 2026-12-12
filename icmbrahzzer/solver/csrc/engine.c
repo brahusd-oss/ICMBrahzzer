@@ -327,7 +327,104 @@ static float ER[2][NCLS];
 static int NB = 0;
 static uint64_t *board_mask = NULL;
 static uint32_t *board_rank = NULL; /* NB x NCOMBO, 0 when the combo hits the board */
+static uint16_t *board_lvl = NULL; /* NB x NCOMBO: rank level of each combo on the board, 0xFFFF if it hits the board */
+static int *board_nlvl = NULL;      /* number of distinct rank levels on each board */
 static int tables_ready = 0;
+
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : (x > y);
+}
+
+/* ---- exact multiway showdowns: ordered "chains" of opponents ----------------
+ * For a hero with m = k-1 opponents (local ids 0..m-1) every ordered sequence of
+ * distinct opponents gets an id.  below: (s1 < s2 < ... < sl < hero), built from
+ * the sequence without its last element; above: (hero < t1 < ... < tl), built
+ * from the sequence without its first element. */
+#define EXK 5          /* exact method for pots of up to 5 players */
+#define MAXSEQ 64      /* ordered sequences of up to 4 opponents */
+#define MAXOUT 120     /* 5! finishing orders */
+typedef struct {
+    int nseq;
+    int len[MAXSEQ], el[MAXSEQ][4], par_below[MAXSEQ], par_above[MAXSEQ];
+} seqtab_t;
+static seqtab_t SEQ[EXK];                 /* by number of opponents (1..4) */
+typedef struct { int n; int lehmer[MAXOUT], below[MAXOUT], above[MAXOUT]; } outtab_t;
+static outtab_t OUTS[EXK + 1][EXK];       /* [k][hero position] */
+static int seq_ready = 0;
+
+static int seq_find(const seqtab_t *T, const int *e, int l) {
+    if (l == 0) return -1;
+    for (int i = 0; i < T->nseq; i++) {
+        if (T->len[i] != l) continue;
+        int ok = 1;
+        for (int j = 0; j < l; j++) if (T->el[i][j] != e[j]) { ok = 0; break; }
+        if (ok) return i;
+    }
+    return -2;
+}
+
+static int lehmer(const int *perm, int k);
+
+static void seq_init(void) {
+    if (seq_ready) return;
+    for (int m = 1; m < EXK; m++) {
+        seqtab_t *T = &SEQ[m];
+        T->nseq = 0;
+        /* breadth first: length 1, 2, ... so parents come first */
+        for (int l = 1; l <= m; l++) {
+            int idx[4] = {0, 0, 0, 0};
+            int total = 1;
+            for (int j = 0; j < l; j++) total *= m;
+            for (int code = 0; code < total; code++) {
+                int c = code, dup = 0;
+                for (int j = 0; j < l; j++) { idx[j] = c % m; c /= m; }
+                for (int a = 0; a < l; a++) for (int b = a + 1; b < l; b++) if (idx[a] == idx[b]) dup = 1;
+                if (dup) continue;
+                int id = T->nseq++;
+                T->len[id] = l;
+                for (int j = 0; j < l; j++) T->el[id][j] = idx[j];
+                T->par_below[id] = seq_find(T, idx, l - 1);       /* drop the last */
+                T->par_above[id] = seq_find(T, idx + 1, l - 1);   /* drop the first */
+            }
+        }
+    }
+    for (int k = 3; k <= EXK; k++) {
+        const seqtab_t *T = &SEQ[k - 1];
+        for (int hero = 0; hero < k; hero++) {
+            outtab_t *O = &OUTS[k][hero];
+            O->n = 0;
+            int perm[EXK];
+            for (int i = 0; i < k; i++) perm[i] = i;
+            /* all permutations (Heap's algorithm would do; k <= 5 so a simple odometer is fine) */
+            int total = 1;
+            for (int i = 2; i <= k; i++) total *= i;
+            for (int code = 0; code < total; code++) {
+                /* decode code as a Lehmer index into a permutation */
+                int avail[EXK], na = k, c = code, f = total;
+                for (int i = 0; i < k; i++) avail[i] = i;
+                for (int i = 0; i < k; i++) {
+                    f /= (k - i);
+                    int q = c / f;
+                    c %= f;
+                    perm[i] = avail[q];
+                    for (int j = q; j < na - 1; j++) avail[j] = avail[j + 1];
+                    na--;
+                }
+                int p = 0;
+                while (perm[p] != hero) p++;
+                int below[4], nb = 0, above[4], nab = 0;
+                for (int i = k - 1; i > p; i--) { int x = perm[i]; below[nb++] = x < hero ? x : x - 1; }
+                for (int i = p - 1; i >= 0; i--) { int x = perm[i]; above[nab++] = x < hero ? x : x - 1; }
+                O->lehmer[O->n] = lehmer(perm, k);
+                O->below[O->n] = seq_find(T, below, nb);
+                O->above[O->n] = seq_find(T, above, nab);
+                O->n++;
+            }
+        }
+    }
+    seq_ready = 1;
+}
 
 static void build_share(void) {
     for (int h = 0; h < NCLS; h++)
@@ -358,11 +455,14 @@ EXPORT int eng_init(const float *win, const float *tie, int nboards, uint64_t se
         }
     for (int h = 0; h < NCLS; h++) { ER[0][h] = 1.0f; ER[1][h] = 1.0f; }
     build_share();
-    free(board_mask); free(board_rank);
+    free(board_mask); free(board_rank); free(board_lvl); free(board_nlvl);
+    seq_init();
     NB = nboards;
     board_mask = (uint64_t *)malloc(sizeof(uint64_t) * NB);
     board_rank = (uint32_t *)malloc(sizeof(uint32_t) * (size_t)NB * NCOMBO);
-    if (!board_mask || !board_rank) return -1;
+    board_lvl = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)NB * NCOMBO);
+    board_nlvl = (int *)malloc(sizeof(int) * (size_t)NB);
+    if (!board_mask || !board_rank || !board_lvl || !board_nlvl) return -1;
     rng_t r; r.s = seed;
     int cards[7];
     for (int b = 0; b < NB; b++) {
@@ -378,6 +478,23 @@ EXPORT int eng_init(const float *win, const float *tie, int nboards, uint64_t se
             if (combo_mask[k] & used) { board_rank[(size_t)b * NCOMBO + k] = 0; continue; }
             cards[0] = combo_c1[k]; cards[1] = combo_c2[k];
             board_rank[(size_t)b * NCOMBO + k] = eval_n(cards, 7) + 1;
+        }
+        uint32_t tmp[NCOMBO];
+        int m = 0;
+        const uint32_t *br = board_rank + (size_t)b * NCOMBO;
+        for (int k = 0; k < NCOMBO; k++) if (br[k]) tmp[m++] = br[k];
+        qsort(tmp, (size_t)m, sizeof(uint32_t), cmp_u32);
+        int L = 0;
+        for (int i = 0; i < m; i++) if (i == 0 || tmp[i] != tmp[i - 1]) tmp[L++] = tmp[i];
+        board_nlvl[b] = L;
+        for (int k = 0; k < NCOMBO; k++) {
+            uint16_t lv = 0xFFFF;
+            if (br[k]) {
+                int lo = 0, hi = L - 1;
+                while (lo < hi) { int mid = (lo + hi) >> 1; if (tmp[mid] < br[k]) lo = mid + 1; else hi = mid; }
+                lv = (uint16_t)lo;
+            }
+            board_lvl[(size_t)b * NCOMBO + k] = lv;
         }
     }
     tables_ready = 1;
@@ -406,8 +523,10 @@ typedef struct {
     double *mass;       /* MAXP * NCLS */
     double *prod_buf;   /* MAXP * NCLS */
     double *mw_vals;    /* MAXP * NCLS */
-    double *mw_acc;     /* MAXK * NCLS * (MAXK + 1) */
+    double *mw_acc;     /* MAXK * NCLS * (2 * MAXK + 2) */
+    double *ex;         /* exact multiway scratch, EX_DOUBLES */
 } ctx_t;
+#define EX_DOUBLES ((size_t)(3 * EXK + 2 * MAXSEQ + 2) * NCOMBO + (size_t)2 * EXK * NCLS + MAXOUT + 16)
 
 typedef struct {
     int node;
@@ -424,6 +543,15 @@ typedef struct {
     float *regret, *ssum, *lock_strat;
     unsigned char *lock_mask;
     int iter;
+    double dcfr_alpha, dcfr_beta, dcfr_gamma;
+    int regret_norm;    /* 1: regret updates divided by the opponents' reach of the node */
+    int exact_mw;       /* 1: exact-over-ranges multiway showdowns (samples = boards); 0: Monte Carlo deals */
+    int blk_on;         /* add the cached card-removal correction to exact multiway values */
+    int blk_refresh;    /* set during an iteration/evaluation when corrections are recomputed */
+    int blk_deals;      /* deals per correction refresh */
+    int *blk_off;       /* per terminal: offset into blk (or -1) */
+    float *blk;         /* corrections: per multiway terminal k*169 + n values */
+    int *blk_n;         /* refreshes so far per terminal */
     uint64_t seed;
     /* threads */
     int nthreads, nctx;
@@ -452,7 +580,9 @@ static ctx_t *ctx_new(uint64_t seed) {
     X->mass = (double *)xcalloc((size_t)MAXP * NCLS, sizeof(double));
     X->prod_buf = (double *)xcalloc((size_t)MAXP * NCLS, sizeof(double));
     X->mw_vals = (double *)xcalloc((size_t)MAXP * NCLS, sizeof(double));
-    X->mw_acc = (double *)xcalloc((size_t)MAXK * NCLS * (MAXK + 1), sizeof(double));
+    X->mw_acc = (double *)xcalloc((size_t)MAXK * NCLS * (2 * MAXK + 2), sizeof(double));
+    X->ex = (double *)xcalloc(EX_DOUBLES, sizeof(double));
+    if (!X->ex) return NULL;
     if (!X->reach_buf || !X->val_buf || !X->sig_buf || !X->mw_acc) return NULL;
     return X;
 }
@@ -460,7 +590,7 @@ static ctx_t *ctx_new(uint64_t seed) {
 static void ctx_free(ctx_t *X) {
     if (!X) return;
     free(X->reach_buf); free(X->val_buf); free(X->sig_buf); free(X->mass);
-    free(X->prod_buf); free(X->mw_vals); free(X->mw_acc); free(X);
+    free(X->prod_buf); free(X->mw_vals); free(X->mw_acc); free(X->ex); free(X);
 }
 
 EXPORT void *sv_create(int n, int n_nodes, const int *type, const int *player, const int *nact,
@@ -477,6 +607,20 @@ EXPORT void *sv_create(int n, int n_nodes, const int *type, const int *player, c
     DUPI(S->t_ip, t_ip, n_terms * MAXP); DUPI(S->t_off, t_off, n_terms);
     S->outv = (double *)xcalloc(n_outv, sizeof(double));
     memcpy(S->outv, outv, sizeof(double) * (size_t)n_outv);
+    S->blk_off = (int *)xcalloc(n_terms, sizeof(int));
+    S->blk_n = (int *)xcalloc(n_terms, sizeof(int));
+    {
+        size_t tot = 0;
+        for (int t = 0; t < n_terms; t++) {
+            if (t_k[t] >= 3 && t_k[t] <= EXK && t_kind[t] != T_FOLD) {
+                S->blk_off[t] = (int)tot;
+                tot += (size_t)t_k[t] * NCLS + (size_t)n;
+            } else S->blk_off[t] = -1;
+        }
+        S->blk = (float *)xcalloc(tot, sizeof(float));
+    }
+    S->blk_on = 1;
+    S->blk_deals = 32;
     S->slot = (int *)xcalloc(n_nodes, sizeof(int));
     int slots = 0;
     for (int i = 0; i < n_nodes; i++) {
@@ -490,6 +634,8 @@ EXPORT void *sv_create(int n, int n_nodes, const int *type, const int *player, c
     S->lock_strat = (float *)xcalloc(sz, sizeof(float));
     S->lock_mask = (unsigned char *)xcalloc((size_t)n_nodes * NCLS, 1);
     S->seed = seed;
+    S->exact_mw = 1;
+    S->dcfr_alpha = 1.5; S->dcfr_beta = 0.0; S->dcfr_gamma = 2.0;
     S->subtree = (int *)xcalloc(n_nodes, sizeof(int));
     for (int i = n_nodes - 1; i >= 0; i--) {
         int sz2 = 1;
@@ -503,6 +649,19 @@ EXPORT void *sv_create(int n, int n_nodes, const int *type, const int *player, c
     return S;
 }
 
+EXPORT void sv_set_multiway(void *p, int exact, int blockers, int deals) {
+    solver_t *S = (solver_t *)p;
+    S->exact_mw = exact;
+    S->blk_on = blockers;
+    S->blk_deals = deals > 0 ? deals : 32;
+}
+
+EXPORT void sv_set_dcfr(void *p, double alpha, double beta, double gamma, int regret_norm) {
+    solver_t *S = (solver_t *)p;
+    S->dcfr_alpha = alpha; S->dcfr_beta = beta; S->dcfr_gamma = gamma;
+    S->regret_norm = regret_norm;
+}
+
 EXPORT size_t sv_slots(void *p) { return ((solver_t *)p)->n_slots; }
 
 EXPORT void sv_free(void *p) {
@@ -510,7 +669,7 @@ EXPORT void sv_free(void *p) {
     if (!S) return;
     free(S->type); free(S->player); free(S->nact); free(S->child0); free(S->children); free(S->term);
     free(S->t_kind); free(S->t_k); free(S->t_act); free(S->t_ip); free(S->t_off); free(S->outv);
-    free(S->slot); free(S->subtree); free(S->frontier);
+    free(S->slot); free(S->subtree); free(S->frontier); free(S->blk_off); free(S->blk_n); free(S->blk);
     for (int i = 0; i < S->nctx; i++) ctx_free(S->ctx[i]);
     for (int i = 0; i < S->cap_tasks; i++) { free(S->tasks[i].reach); free(S->tasks[i].out); }
     free(S->tasks); free(S->task_order);
@@ -708,7 +867,7 @@ static void multiway_all(solver_t *S, ctx_t *X, int t, const float *reach, const
         for (int i = 0; i < k; i++) {
             if (!hero_need[i]) continue;
             /* the other players sorted best first */
-            int oth[MAXK], no = 0;
+            int oth[MAXK] = {0}, no = 0;
             uint64_t others = board_mask[b];
             for (int q = 0; q < k; q++) if (q != i) { oth[no++] = q; others |= combo_mask[combo[q]]; }
             for (int x = 1; x < no; x++) {
@@ -731,23 +890,22 @@ static void multiway_all(solver_t *S, ctx_t *X, int t, const float *reach, const
             double best_w = no ? ER[ipf[oth[0]] ? 0 : 1][cls[oth[0]]] : 0;
             const float *erh = ER[ipf[i] ? 0 : 1];
             uint32_t tb = (uint32_t)(rbits >> 56);
+            /* every combo of the class that is compatible with this deal (a ratio
+             * estimator over (deal, combo) pairs: unbiased with card removal) */
             for (int h = 0; h < NCLS; h++) {
-                int nc = cls_ncombo[h], first = cls_first[h], start = (s + h) % nc, c = -1;
-                for (int q = 0; q < nc; q++) {
-                    int idx = start + q;
-                    if (idx >= nc) idx -= nc;
-                    int cc = cls_combos[first + idx];
-                    if (!(combo_mask[cc] & others)) { c = cc; break; }
-                }
-                if (c < 0) continue;
-                uint32_t hk = (brank[c] << 8) | ((tb + (uint32_t)h * 37u) & 0xFF);
-                int pos = 0;
-                while (pos < no && okey[pos] > hk) pos++;
+                int nc = cls_ncombo[h], first = cls_first[h];
                 double *a = acc + ((size_t)i * NCLS + h) * (MAXK + 1);
-                if (kind == T_SHOWDOWN) a[0] += upos[pos];
-                else if (pos == 0) a[i] += erh[h];
-                else a[oth[0]] += best_w;
-                a[MAXK] += 1;
+                for (int q = 0; q < nc; q++) {
+                    int c = cls_combos[first + q];
+                    if (combo_mask[c] & others) continue;
+                    uint32_t hk = (brank[c] << 8) | ((tb + (uint32_t)c * 37u) & 0xFF);
+                    int pos = 0;
+                    while (pos < no && okey[pos] > hk) pos++;
+                    if (kind == T_SHOWDOWN) a[0] += upos[pos];
+                    else if (pos == 0) a[i] += erh[h];
+                    else a[oth[0]] += best_w;
+                    a[MAXK] += 1;
+                }
             }
         }
     }
@@ -775,6 +933,384 @@ static void multiway_all(solver_t *S, ctx_t *X, int t, const float *reach, const
             double tw = 0, v = 0;
             for (int q = 0; q < k; q++) { tw += fw[q]; v += fw[q] * ov[(size_t)q * n + j]; }
             fold_ev[j] = tw > 0 ? v / tw : 0;
+        }
+    }
+}
+
+/* Multiway pot (3-5 players), exact over every player's whole range on each
+ * sampled board.  Given the board, players' hands are treated as independent
+ * (blockers between players are only counted through the board), and the
+ * probability of every finishing order is computed from rank distributions:
+ * for the hero at rank level l, P(order) = P(the players below are in that
+ * order and below l) x P(the players above are in that order and above l).
+ * Ties count half each way.  vals[j][h]: average value for active player j
+ * holding class h; fold_ev[j]: expected value for every player. */
+static void multiway_exact(solver_t *S, ctx_t *X, int t, const float *reach, const int *need, double *vals,
+                           double *fold_ev, int nboards) {
+    int k = S->t_k[t], n = S->n, kind = S->t_kind[t];
+    const int *act = S->t_act + t * MAXP;
+    const int *ipf = S->t_ip + t * MAXP;
+    const double *ov = S->outv + S->t_off[t];
+    rng_t *rg = &X->rng;
+    double *f = X->ex;                         /* EXK x NCOMBO  rank-level weights */
+    double *fer = f + (size_t)EXK * NCOMBO;    /* EXK x NCOMBO  ER-weighted */
+    double *Fm = fer + (size_t)EXK * NCOMBO;   /* EXK x NCOMBO  mid CDF */
+    double *Cb = Fm + (size_t)EXK * NCOMBO;    /* MAXSEQ x NCOMBO */
+    double *Da = Cb + (size_t)MAXSEQ * NCOMBO; /* MAXSEQ x NCOMBO */
+    double *Ev = Da + (size_t)MAXSEQ * NCOMBO; /* NCOMBO (and a second NCOMBO for ER) */
+    double *Ev2 = Ev + NCOMBO;
+    double *acc = Ev2 + NCOMBO;                /* EXK x NCLS sums */
+    double *cnt = acc + (size_t)EXK * NCLS;    /* EXK x NCLS counts */
+    double *pr = cnt + (size_t)EXK * NCLS;     /* MAXOUT */
+    memset(acc, 0, sizeof(double) * 2 * EXK * NCLS);
+    int zero[EXK], nz = 0, isact[MAXP];
+    for (int j = 0; j < n; j++) isact[j] = 0;
+    for (int i = 0; i < k; i++) {
+        isact[act[i]] = 1;
+        zero[i] = all_zero(reach + act[i] * NCLS);
+        nz += zero[i];
+    }
+    int fold_need = 0;
+    for (int j = 0; j < n; j++) if (!isact[j] && need[j]) fold_need = 1;
+    fold_need = fold_need && nz == 0;
+    double fsum[MAXP], fw[EXK], fnorm = 0;
+    for (int j = 0; j < n; j++) fsum[j] = 0;
+    for (int i = 0; i < k; i++) fw[i] = 0;
+    const seqtab_t *T = &SEQ[k - 1];
+    for (int bi = 0; bi < nboards; bi++) {
+        int b = (int)rng_below(rg, (uint32_t)NB);
+        const uint16_t *lvl = board_lvl + (size_t)b * NCOMBO;
+        int L = board_nlvl[b];
+        int bad = 0;
+        for (int i = 0; i < k; i++) {
+            double *fi = f + (size_t)i * NCOMBO, *ei = fer + (size_t)i * NCOMBO, *Fi = Fm + (size_t)i * NCOMBO;
+            memset(fi, 0, sizeof(double) * L);
+            memset(ei, 0, sizeof(double) * L);
+            if (zero[i]) continue;
+            const float *ri = reach + act[i] * NCLS;
+            const float *eri = ER[ipf[i] ? 0 : 1];
+            double tot = 0;
+            for (int c = 0; c < NCOMBO; c++) {
+                uint16_t l = lvl[c];
+                if (l == 0xFFFF) continue;
+                int h = combo_cls[c];
+                double w = ri[h];
+                if (w == 0) continue;
+                fi[l] += w;
+                ei[l] += w * eri[h];
+                tot += w;
+            }
+            if (tot <= 0) { bad = 1; break; }
+            double inv = 1.0 / tot, run = 0;
+            for (int l = 0; l < L; l++) {
+                fi[l] *= inv; ei[l] *= inv;
+                Fi[l] = run + 0.5 * fi[l];
+                run += fi[l];
+            }
+        }
+        if (bad) continue;
+        int pivot = -1;
+        if (fold_need) pivot = 0;
+        for (int hero = 0; hero < k; hero++) {
+            if (!need[act[hero]] && hero != pivot) continue;
+            if (zero[hero] && hero == pivot) continue;
+            int opp[EXK], no = 0;
+            for (int i = 0; i < k; i++) if (i != hero) opp[no++] = i;
+            if (kind == T_SHOWDOWN) {
+                for (int id = 0; id < T->nseq; id++) {
+                    int l0 = T->len[id];
+                    int last = opp[T->el[id][l0 - 1]], first = opp[T->el[id][0]];
+                    const double *fl = f + (size_t)last * NCOMBO, *ff = f + (size_t)first * NCOMBO;
+                    double *cb = Cb + (size_t)id * NCOMBO, *da = Da + (size_t)id * NCOMBO;
+                    const double *pb = T->par_below[id] >= 0 ? Cb + (size_t)T->par_below[id] * NCOMBO : NULL;
+                    const double *pa = T->par_above[id] >= 0 ? Da + (size_t)T->par_above[id] * NCOMBO : NULL;
+                    double run = 0;
+                    for (int l = 0; l < L; l++) {
+                        double x = fl[l] * (pb ? pb[l] : 1.0);
+                        cb[l] = run + 0.5 * x;
+                        run += x;
+                    }
+                    run = 0;
+                    for (int l = L - 1; l >= 0; l--) {
+                        double x = ff[l] * (pa ? pa[l] : 1.0);
+                        da[l] = run + 0.5 * x;
+                        run += x;
+                    }
+                }
+                const outtab_t *O = &OUTS[k][hero];
+                const double *fh = f + (size_t)hero * NCOMBO;
+                for (int l = 0; l < L; l++) {
+                    double norm = 0, e = 0;
+                    for (int o = 0; o < O->n; o++) {
+                        double p = (O->below[o] >= 0 ? Cb[(size_t)O->below[o] * NCOMBO + l] : 1.0) *
+                                   (O->above[o] >= 0 ? Da[(size_t)O->above[o] * NCOMBO + l] : 1.0);
+                        pr[o] = p;
+                        norm += p;
+                        e += p * ov[(size_t)O->lehmer[o] * n + act[hero]];
+                    }
+                    Ev[l] = norm > 0 ? e / norm : 0;
+                    if (hero == pivot && fh[l] > 0 && norm > 0) {
+                        double wl = fh[l] / norm;
+                        for (int j = 0; j < n; j++) {
+                            if (isact[j] || !need[j]) continue;
+                            double ej = 0;
+                            for (int o = 0; o < O->n; o++) ej += pr[o] * ov[(size_t)O->lehmer[o] * n + j];
+                            fsum[j] += wl * ej;
+                        }
+                        fnorm += fh[l];
+                    }
+                }
+                if (need[act[hero]]) {
+                    double *a = acc + (size_t)hero * NCLS, *cn = cnt + (size_t)hero * NCLS;
+                    for (int c = 0; c < NCOMBO; c++) {
+                        uint16_t l = lvl[c];
+                        if (l == 0xFFFF) continue;
+                        a[combo_cls[c]] += Ev[l];
+                        cn[combo_cls[c]] += 1;
+                    }
+                }
+            } else {
+                /* equity realisation: only who wins matters.  Ev = P(hero has the best hand),
+                 * Cb[q] = ER-weighted P(opponent q has the best hand and beats the hero) */
+                for (int l = 0; l < L; l++) {
+                    double p = 1;
+                    for (int q = 0; q < no; q++) p *= Fm[(size_t)opp[q] * NCOMBO + l];
+                    Ev[l] = p;
+                }
+                for (int q = 0; q < no; q++) {
+                    const double *eq_ = fer + (size_t)opp[q] * NCOMBO;
+                    double *w = Cb + (size_t)q * NCOMBO, run = 0;
+                    for (int l = L - 1; l >= 0; l--) {
+                        double others = 1;
+                        for (int q2 = 0; q2 < no; q2++) if (q2 != q) others *= Fm[(size_t)opp[q2] * NCOMBO + l];
+                        double x = eq_[l] * others;
+                        w[l] = run + 0.5 * x;
+                        run += x;
+                    }
+                }
+                const float *erh = ER[ipf[hero] ? 0 : 1];
+                double uh = ov[(size_t)hero * n + act[hero]];
+                if (need[act[hero]]) {
+                    double *a = acc + (size_t)hero * NCLS, *cn = cnt + (size_t)hero * NCLS;
+                    for (int c = 0; c < NCOMBO; c++) {
+                        uint16_t l = lvl[c];
+                        if (l == 0xFFFF) continue;
+                        int h = combo_cls[c];
+                        double num = erh[h] * Ev[l] * uh, den = erh[h] * Ev[l];
+                        for (int q = 0; q < no; q++) {
+                            double w = Cb[(size_t)q * NCOMBO + l];
+                            num += w * ov[(size_t)opp[q] * n + act[hero]];
+                            den += w;
+                        }
+                        a[h] += den > 0 ? num / den : 0;
+                        cn[h] += 1;
+                    }
+                }
+                if (hero == pivot) {
+                    const double *eh = fer + (size_t)hero * NCOMBO, *fh = f + (size_t)hero * NCOMBO;
+                    for (int l = 0; l < L; l++) {
+                        fw[hero] += eh[l] * Ev[l];
+                        for (int q = 0; q < no; q++) fw[opp[q]] += fh[l] * Cb[(size_t)q * NCOMBO + l];
+                    }
+                }
+            }
+        }
+    }
+    for (int i = 0; i < k; i++) {
+        if (!need[act[i]]) continue;
+        int j = act[i];
+        const double *a = acc + (size_t)i * NCLS, *cn = cnt + (size_t)i * NCLS;
+        for (int h = 0; h < NCLS; h++) vals[j * NCLS + h] = cn[h] > 0 ? a[h] / cn[h] : 0;
+    }
+    for (int j = 0; j < n; j++) {
+        if (kind == T_SHOWDOWN) fold_ev[j] = fnorm > 0 ? fsum[j] / fnorm : 0;
+        else {
+            double tw = 0, v = 0;
+            for (int q = 0; q < k; q++) { tw += fw[q]; v += fw[q] * ov[(size_t)q * n + j]; }
+            fold_ev[j] = tw > 0 ? v / tw : 0;
+        }
+    }
+}
+
+/* Card-removal correction for exact multiway values: on the same sampled deals,
+ * (value with every blocker respected) - (value with players' hands independent
+ * given the board).  The two share almost every deal, so the difference has
+ * little noise.  dv[i*169+h] for active i, df[j] for every player. */
+static int redraw_free(const cdf_t *c, rng_t *rg, uint64_t avoid) {
+    for (int tries = 0; tries < 32; tries++) {
+        int cc = cdf_sample_combo(c, rg);
+        if (!(combo_mask[cc] & avoid)) return cc;
+    }
+    return -1;
+}
+
+static void blocker_correction(solver_t *S, ctx_t *X, int t, const float *reach, const int *need, double *dv,
+                               double *df, int deals) {
+    int k = S->t_k[t], n = S->n, kind = S->t_kind[t];
+    const int *act = S->t_act + t * MAXP;
+    const int *ipf = S->t_ip + t * MAXP;
+    const double *ov = S->outv + S->t_off[t];
+    rng_t *rg = &X->rng;
+    cdf_t cdf[EXK];
+    int zero[EXK], nz = 0, isact[MAXP];
+    for (int j = 0; j < n; j++) isact[j] = 0;
+    for (int i = 0; i < k; i++) {
+        isact[act[i]] = 1;
+        cdf_build(&cdf[i], reach + act[i] * NCLS);
+        zero[i] = cdf[i].tot <= 0;
+        nz += zero[i];
+    }
+    /* Showdown: [blk sum, blk cnt, ind sum, ind cnt]; ER: blk winner weights [0,k), ind [k,2k), counts */
+    int W = kind == T_SHOWDOWN ? 4 : 2 * k + 2;
+    double *acc = X->mw_acc;   /* MAXK * NCLS * (2 * MAXK + 2) >= EXK * NCLS * W */
+    memset(acc, 0, sizeof(double) * (size_t)k * NCLS * W);
+    double fb[MAXP], fi[MAXP], nfold = 0, fwb[EXK], fwi[EXK];
+    for (int j = 0; j < n; j++) fb[j] = fi[j] = 0;
+    for (int i = 0; i < k; i++) fwb[i] = fwi[i] = 0;
+    int fold_need = 0;
+    if (nz == 0) for (int j = 0; j < n; j++) if (!isact[j] && need[j]) fold_need = 1;
+    /* Coupled deals.  "ind": each player's hand drawn from their range, clashing only with the
+     * board.  "blk": the same hands, except that a hand sharing a card with an earlier one is
+     * re-drawn, so the two versions differ only on the rare clashing deals. */
+    int ci[EXK], cbk[EXK];
+    uint32_t ki[EXK], kb[EXK];
+    for (int s = 0; s < deals; s++) {
+        int b = (int)rng_below(rg, (uint32_t)NB);
+        const uint32_t *brank = board_rank + (size_t)b * NCOMBO;
+        uint64_t bm = board_mask[b];
+        int ok = 1;
+        for (int i = 0; i < k && ok; i++) {
+            if (zero[i]) { ci[i] = -1; continue; }
+            ci[i] = redraw_free(&cdf[i], rg, bm);
+            if (ci[i] < 0) ok = 0;
+        }
+        if (!ok) continue;
+        uint64_t rbits = rng_next(rg);
+        for (int i = 0; i < k; i++) if (ci[i] >= 0) ki[i] = (brank[ci[i]] << 8) | (uint32_t)((rbits >> (8 * i)) & 0xFF);
+        if (fold_need) {
+            /* all k players, re-drawing clashes in seat order */
+            uint64_t used = bm;
+            int okb = 1;
+            for (int i = 0; i < k; i++) {
+                cbk[i] = ci[i];
+                if (combo_mask[cbk[i]] & used) {
+                    cbk[i] = redraw_free(&cdf[i], rg, used);
+                    if (cbk[i] < 0) { okb = 0; break; }
+                }
+                used |= combo_mask[cbk[i]];
+                kb[i] = cbk[i] == ci[i] ? ki[i] : ((brank[cbk[i]] << 8) | (uint32_t)rng_below(rg, 256));
+            }
+            if (okb) {
+                if (kind == T_SHOWDOWN) {
+                    int oi = order_index(ki, k), ob = order_index(kb, k);
+                    for (int j = 0; j < n; j++) { fi[j] += ov[(size_t)oi * n + j]; fb[j] += ov[(size_t)ob * n + j]; }
+                } else {
+                    int bi = 0, bb = 0;
+                    for (int i = 1; i < k; i++) { if (ki[i] > ki[bi]) bi = i; if (kb[i] > kb[bb]) bb = i; }
+                    fwi[bi] += ER[ipf[bi] ? 0 : 1][combo_cls[ci[bi]]];
+                    fwb[bb] += ER[ipf[bb] ? 0 : 1][combo_cls[cbk[bb]]];
+                }
+                nfold += 1;
+            }
+        }
+        for (int i = 0; i < k; i++) {
+            if (!need[act[i]]) continue;
+            /* the hero's opponents, ind and blk versions */
+            int oth[EXK], no = 0;
+            for (int q = 0; q < k; q++) if (q != i) oth[no++] = q;
+            uint64_t used = bm, others_i = 0, others_b = 0;
+            int okb = 1;
+            for (int x = 0; x < no; x++) {
+                int q = oth[x];
+                cbk[q] = ci[q];
+                if (combo_mask[cbk[q]] & used) {
+                    cbk[q] = redraw_free(&cdf[q], rg, used);
+                    if (cbk[q] < 0) { okb = 0; break; }
+                }
+                used |= combo_mask[cbk[q]];
+                kb[q] = cbk[q] == ci[q] ? ki[q] : ((brank[cbk[q]] << 8) | (uint32_t)rng_below(rg, 256));
+                others_i |= combo_mask[ci[q]];
+                others_b |= combo_mask[cbk[q]];
+            }
+            if (!okb) continue;
+            /* both versions sorted best first */
+            int oi_[EXK], ob_[EXK];
+            for (int x = 0; x < no; x++) { oi_[x] = oth[x]; ob_[x] = oth[x]; }
+            for (int x = 1; x < no; x++) {
+                int y = oi_[x], z = x - 1;
+                while (z >= 0 && ki[oi_[z]] < ki[y]) { oi_[z + 1] = oi_[z]; z--; }
+                oi_[z + 1] = y;
+                y = ob_[x]; z = x - 1;
+                while (z >= 0 && kb[ob_[z]] < kb[y]) { ob_[z + 1] = ob_[z]; z--; }
+                ob_[z + 1] = y;
+            }
+            double upi[EXK], upb[EXK];
+            if (kind == T_SHOWDOWN) {
+                for (int pos = 0; pos <= no; pos++) {
+                    int pi[EXK], pb[EXK], m = 0;
+                    for (int x = 0; x < no; x++) {
+                        if (x == pos) { pi[m] = i; pb[m] = i; m++; }
+                        pi[m] = oi_[x]; pb[m] = ob_[x]; m++;
+                    }
+                    if (pos == no) { pi[m] = i; pb[m] = i; m++; }
+                    upi[pos] = ov[(size_t)lehmer(pi, k) * n + act[i]];
+                    upb[pos] = ov[(size_t)lehmer(pb, k) * n + act[i]];
+                }
+            }
+            double bwi = ER[ipf[oi_[0]] ? 0 : 1][combo_cls[ci[oi_[0]]]];
+            double bwb = ER[ipf[ob_[0]] ? 0 : 1][combo_cls[cbk[ob_[0]]]];
+            const float *erh = ER[ipf[i] ? 0 : 1];
+            uint32_t tb = (uint32_t)(rbits >> 56);
+            for (int c = 0; c < NCOMBO; c++) {
+                if (combo_mask[c] & bm) continue;
+                int h = combo_cls[c];
+                uint32_t hk = (brank[c] << 8) | ((tb + (uint32_t)c * 37u) & 0xFF);
+                int pi = 0, pb = 0;
+                while (pi < no && ki[oi_[pi]] > hk) pi++;
+                while (pb < no && kb[ob_[pb]] > hk) pb++;
+                int blk = !(combo_mask[c] & others_b);
+                double *a = acc + ((size_t)i * NCLS + h) * W;
+                if (kind == T_SHOWDOWN) {
+                    a[2] += upi[pi]; a[3] += 1;
+                    if (blk) { a[0] += upb[pb]; a[1] += 1; }
+                } else {
+                    int wi = pi == 0 ? i : oi_[0], wb = pb == 0 ? i : ob_[0];
+                    a[k + wi] += pi == 0 ? erh[h] : bwi;
+                    a[2 * k + 1] += 1;
+                    if (blk) { a[wb] += pb == 0 ? erh[h] : bwb; a[2 * k] += 1; }
+                }
+            }
+            (void)others_i;
+        }
+    }
+    for (int i = 0; i < k; i++) {
+        if (!need[act[i]]) continue;
+        for (int h = 0; h < NCLS; h++) {
+            double *a = acc + ((size_t)i * NCLS + h) * W, d = 0;
+            if (kind == T_SHOWDOWN) {
+                if (a[1] > 0 && a[3] > 0) d = a[0] / a[1] - a[2] / a[3];
+            } else {
+                double tb2 = 0, vb = 0, ti = 0, vi = 0;
+                for (int q = 0; q < k; q++) {
+                    tb2 += a[q]; vb += a[q] * ov[(size_t)q * n + act[i]];
+                    ti += a[k + q]; vi += a[k + q] * ov[(size_t)q * n + act[i]];
+                }
+                if (tb2 > 0 && ti > 0) d = vb / tb2 - vi / ti;
+            }
+            dv[i * NCLS + h] = d;
+        }
+    }
+    for (int j = 0; j < n; j++) {
+        df[j] = 0;
+        if (!fold_need || isact[j] || !need[j] || nfold <= 0) continue;
+        if (kind == T_SHOWDOWN) df[j] = (fb[j] - fi[j]) / nfold;
+        else {
+            double tb2 = 0, vb = 0, ti = 0, vi = 0;
+            for (int q = 0; q < k; q++) {
+                tb2 += fwb[q]; vb += fwb[q] * ov[(size_t)q * n + j];
+                ti += fwi[q]; vi += fwi[q] * ov[(size_t)q * n + j];
+            }
+            if (tb2 > 0 && ti > 0) df[j] = vb / tb2 - vi / ti;
         }
     }
 }
@@ -872,7 +1408,31 @@ static void eval_terminal_all(solver_t *S, ctx_t *X, int t, const float *reach, 
     }
     double *vals = X->mw_vals;
     double fold_ev[MAXP];
-    multiway_all(S, X, t, reach, need, vals, fold_ev, samples);
+    if (k <= EXK && S->exact_mw) {
+        multiway_exact(S, X, t, reach, need, vals, fold_ev, samples);
+        int off = S->blk_off[t];
+        if (S->blk_on && off >= 0) {
+            float *cv = S->blk + off, *cf = cv + (size_t)k * NCLS;
+            if (S->blk_refresh || S->blk_n[t] == 0) {
+                double dv[EXK * NCLS], df[MAXP];
+                blocker_correction(S, X, t, reach, need, dv, df, S->blk_refresh == 2 ? samples * 4 : S->blk_deals);
+                int m = S->blk_n[t] + 1;
+                double a = S->blk_refresh == 2 ? 1.0 : 1.0 / (m < 64 ? m : 64);  /* running mean of the last ~64 refreshes */
+                for (int i = 0; i < k; i++) {
+                    if (!need[act[i]]) continue;
+                    for (int h = 0; h < NCLS; h++) cv[i * NCLS + h] += (float)(a * (dv[i * NCLS + h] - cv[i * NCLS + h]));
+                }
+                for (int j = 0; j < n; j++) if (need[j]) cf[j] += (float)(a * (df[j] - cf[j]));
+                if (S->blk_refresh != 2) S->blk_n[t] = m;
+            }
+            for (int i = 0; i < k; i++) {
+                int j = act[i];
+                if (!need[j]) continue;
+                for (int h = 0; h < NCLS; h++) vals[j * NCLS + h] += cv[i * NCLS + h];
+            }
+            for (int j = 0; j < n; j++) fold_ev[j] += cf[j];
+        }
+    } else multiway_all(S, X, t, reach, need, vals, fold_ev, samples * 4);
     for (int j = 0; j < n; j++) {
         if (!need[j]) continue;
         if (isact[j]) for (int h = 0; h < NCLS; h++) out[j * NCLS + h] = vals[j * NCLS + h] * prod[j * NCLS + h];
@@ -946,6 +1506,20 @@ static void traverse(solver_t *S, ctx_t *X, int node, int depth, const float *re
     if (!need[q]) return;
     if (mode == 0) {
         const double *oq = out + q * NCLS;
+        /* optional: per-node update scaled up by 1 / (opponents' chance of getting here), so
+         * deep, rarely reached nodes are not frozen by regrets from early iterations */
+        double scale = 1.0;
+        if (S->regret_norm) {
+            double pm = 1.0;
+            for (int j = 0; j < n; j++) {
+                if (j == q) continue;
+                const float *rj = reach + j * NCLS;
+                double tot = 0;
+                for (int h = 0; h < NCLS; h++) tot += rj[h] * cls_ncombo[h];
+                pm *= tot / NCOMBO;
+            }
+            scale = pm > 1e-12 ? 1.0 / pm : 0.0;
+        }
         for (int h = 0; h < NCLS; h++) {
             if (lm[h]) {
                 for (int a = 0; a < A; a++) S->ssum[(size_t)(base + a) * NCLS + h] += (float)(weight * rq[h] * sig[a * NCLS + h]);
@@ -953,7 +1527,7 @@ static void traverse(solver_t *S, ctx_t *X, int node, int depth, const float *re
             }
             for (int a = 0; a < A; a++) {
                 size_t ix = (size_t)(base + a) * NCLS + h;
-                S->regret[ix] += (float)(vals[((size_t)a * MAXP + q) * NCLS + h] - oq[h]);
+                S->regret[ix] += (float)(scale * (vals[((size_t)a * MAXP + q) * NCLS + h] - oq[h]));
                 S->ssum[ix] += (float)(weight * rq[h] * sig[a * NCLS + h]);
             }
         }
@@ -1098,8 +1672,8 @@ static void run_pass(solver_t *S, const float *reach, const int *need, double *o
 }
 
 static void discount_all(solver_t *S, int t) {
-    double ta = pow((double)t, 1.5);
-    float pos = (float)(ta / (ta + 1.0)), neg = 0.5f;
+    double ta = pow((double)t, S->dcfr_alpha), tb = pow((double)t, S->dcfr_beta);
+    float pos = (float)(ta / (ta + 1.0)), neg = (float)(tb / (tb + 1.0));
     size_t cnt = (size_t)S->n_slots * NCLS;
     float *r = S->regret;
     for (size_t i = 0; i < cnt; i++) r[i] *= r[i] > 0 ? pos : neg;
@@ -1119,8 +1693,10 @@ EXPORT int sv_run(void *ptr, int iters, volatile int *stop) {
         S->iter++;
         double t = S->iter;
         discount_all(S, S->iter);
+        S->blk_refresh = S->iter <= 16 || S->iter % 4 == 0;
         for (int i = 0; i < n * NCLS; i++) reach[i] = 1.0f;
-        run_pass(S, reach, need, out, 0, t * t, S->samples);
+        run_pass(S, reach, need, out, 0, pow(t, S->dcfr_gamma), S->samples);
+        S->blk_refresh = 0;
         if (S->iter % 64 == 0) {
             float mx = 0;
             for (size_t i = 0; i < (size_t)S->n_slots * NCLS; i++) if (S->ssum[i] > mx) mx = S->ssum[i];
@@ -1153,6 +1729,7 @@ EXPORT void sv_evaluate(void *ptr, int samples, float *strat_out, float *ev_out,
     for (int j = 0; j < MAXP; j++) need[j] = 1;
     S->ev_out = ev_out; S->reach_out = reach_out;
     for (int i = 0; i < n * NCLS; i++) reach[i] = 1.0f;
+    S->blk_refresh = 0;  /* use the averaged corrections (they match the averaged strategy best) */
     run_pass(S, reach, need, out, 1, 0, samples);
     for (int p = 0; p < n; p++) {
         double e = 0;
@@ -1170,6 +1747,27 @@ EXPORT void sv_evaluate(void *ptr, int samples, float *strat_out, float *ev_out,
         }
     }
     free(reach); free(out);
+}
+
+
+/* Debug: values of one multiway terminal for given ranges.  mode 0 exact (no
+ * blockers), 1 Monte Carlo with blockers, 2 the blocker correction only. */
+EXPORT void sv_debug_terminal(void *ptr, int t, const float *reach, int mode, int samples, double *out) {
+    solver_t *S = (solver_t *)ptr;
+    if (S->nctx == 0) sv_set_threads(S, 1);
+    ctx_t *X = S->ctx[0];
+    int n = S->n, k = S->t_k[t], need[MAXP];
+    for (int j = 0; j < MAXP; j++) need[j] = j < n;
+    double fold_ev[MAXP];
+    memset(out, 0, sizeof(double) * (size_t)n * NCLS);
+    if (mode == 0) multiway_exact(S, X, t, reach, need, out, fold_ev, samples);
+    else if (mode == 1) multiway_all(S, X, t, reach, need, out, fold_ev, samples);
+    else {
+        double dv[EXK * NCLS], df[MAXP];
+        blocker_correction(S, X, t, reach, need, dv, df, samples);
+        const int *act = S->t_act + t * MAXP;
+        for (int i = 0; i < k; i++) for (int h = 0; h < NCLS; h++) out[act[i] * NCLS + h] = dv[i * NCLS + h];
+    }
 }
 
 EXPORT int sv_iterations(void *p) { return ((solver_t *)p)->iter; }

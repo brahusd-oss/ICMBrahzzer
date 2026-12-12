@@ -33,20 +33,28 @@ class SolveSettings:
     iterations: int = 1500
     min_iterations: int = 600        # never stop on the distance target before this many
     target_pct: float = 0.02     # stop when Nash distance <= this % of the pool (ICM) / of a big blind x100 (chip EV)
-    samples: int = 24            # Monte Carlo deals per multiway pot per iteration
-    eval_samples: int = 400      # deals per multiway pot when computing final EVs
+    samples: int = 8             # boards per multiway pot per iteration
+    eval_samples: int = 128      # boards per multiway pot when computing final EVs
+    multiway: str = "exact"      # "exact": exact over every range on each board; "mc": sampled deals
+    blockers: bool = True        # exact mode: add the card-removal correction between players
+    blocker_deals: int = 32      # deals per card-removal refresh
+    dcfr: tuple = (1.5, 0.0, 2.0)  # Discounted CFR alpha, beta, gamma
+    regret_norm: bool = True     # scale regret updates by 1 / opponents' reach of the node
     check_every: int = 50
     icm_trials: int = 12_000     # big-field ICM trials
     threads: int = 0             # 0 = all CPU cores
+    seed: int = 12345            # Monte Carlo seed
 
 
 # min_iterations: the overall Nash distance gets tiny long before rarely reached
 # nodes (e.g. a 3-way all-in) settle, so never stop before this many iterations.
 # Measured against the golden references (icmbrahzzer.validation).
 ACCURACY = {
-    "Fast": dict(iterations=400, target_pct=0.1, samples=16, eval_samples=200, min_iterations=150),
-    "Normal": dict(iterations=1500, target_pct=0.02, samples=24, eval_samples=400, min_iterations=600),
-    "Precise": dict(iterations=4000, target_pct=0.005, samples=48, eval_samples=800, min_iterations=1500),
+    "Fast": dict(iterations=400, target_pct=0.1, samples=4, eval_samples=64, min_iterations=150, blocker_deals=16),
+    "Normal": dict(iterations=1500, target_pct=0.02, samples=8, eval_samples=128, min_iterations=600,
+                   blocker_deals=32),
+    "Precise": dict(iterations=4000, target_pct=0.005, samples=16, eval_samples=256, min_iterations=1500,
+                    blocker_deals=64),
 }
 
 
@@ -179,13 +187,17 @@ class PreflopSolver:
         self.handle = self.lib.sv_create(
             n, N, P(typ), P(player), P(nact), P(child0), len(children), P(children), P(term),
             T, P(t_kind), P(t_k), P(t_act), P(t_ip), P(t_off), len(outv), E.ptr(outv, C.c_double),
-            int(self.solve_settings.samples), 12345,
+            int(self.solve_settings.samples), int(self.solve_settings.seed),
         )
         if not self.handle:
             raise MemoryError("Could not create the solver (out of memory?)")
         import os
         th = self.solve_settings.threads or (os.cpu_count() or 1)
         self.threads = int(self.lib.sv_set_threads(self.handle, int(th)))
+        ss = self.solve_settings
+        self.lib.sv_set_multiway(self.handle, 1 if ss.multiway == "exact" else 0, 1 if ss.blockers else 0,
+                                 int(ss.blocker_deals))
+        self.lib.sv_set_dcfr(self.handle, *[float(x) for x in ss.dcfr], 1 if ss.regret_norm else 0)
         self.n_slots = int(self.lib.sv_slots(self.handle))
         self.slot = np.full(N, -1, np.int64)
         s = 0
@@ -232,7 +244,7 @@ class PreflopSolver:
             res = None
             if done - last_check >= ss.check_every or done >= total or self._stop.value:
                 last_check = done
-                res = self.results(samples=max(ss.samples * 2, 96), keep=False)
+                res = self.results(samples=max(ss.samples * 4, 32), keep=False)
                 dist = self.distance_pct(res)
                 self.history.append((self.iterations, dist))
                 if dist <= target and self.iterations >= min(total, ss.min_iterations):
