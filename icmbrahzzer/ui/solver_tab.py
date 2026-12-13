@@ -314,14 +314,8 @@ class TreeDialog(_Dialog):
             ttk.Radiobutton(f, text=txt, value=val, variable=self.v["postflop"], command=self._update).grid(
                 row=3 + i, column=0, columnspan=3, sticky="w")
         ttk.Button(f, text="Edit realisation %...", command=self._edit_er).grid(row=6, column=0, sticky="w", pady=(2, 4))
-        ttk.Label(f, text="Ante:").grid(row=7, column=0, sticky="w")
-        self.v["ante_type"] = tk.StringVar()
-        af = ttk.Frame(f)
-        af.grid(row=8, column=0, columnspan=3, sticky="w")
-        ttk.Radiobutton(af, text="Big blind ante", value="bb", variable=self.v["ante_type"],
-                        command=self._update).pack(side="left", padx=(0, 10))
-        ttk.Radiobutton(af, text="Every player antes", value="each", variable=self.v["ante_type"],
-                        command=self._update).pack(side="left")
+        ttk.Label(f, text="The ante (big blind ante or every player) is set with the tournament, on the left.",
+                  style="Hint.TLabel", wraplength=330, justify="left").grid(row=7, column=0, columnspan=3, sticky="w")
 
         # example + size check
         ex = ttk.LabelFrame(b, text="What this tree looks like", padding=(10, 6))
@@ -377,7 +371,7 @@ class TreeDialog(_Dialog):
     def _read(self) -> TreeSettings:
         v = self.v
         s = TreeSettings.from_dict(self.s.to_dict())
-        for k in ("limp", "postflop", "model", "ante_type"):
+        for k in ("limp", "postflop", "model"):
             setattr(s, k, v[k].get())
         for k in ("open_sizes", "sb_open_sizes", "iso_sizes", "threebet_ip", "threebet_oop", "fourbet", "limp_raise"):
             setattr(s, k, _floats(v[k].get()))
@@ -793,6 +787,7 @@ class SolverTab(ttk.Frame):
         t = self.app.t
         if t.validate():
             return "Fix the spot first: " + " ".join(t.validate())
+        settings = TreeSettings.from_dict({**settings.to_dict(), "ante_type": t.ante_type})
         try:
             tr = Tree(Spot([p.name for p in t.table], t.positions(), [p.stack for p in t.table],
                            t.sb, t.bb, t.ante), settings)

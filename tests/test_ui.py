@@ -33,6 +33,12 @@ def test_app_builds_and_calculates():
     app.on_setup_changed()
     assert [p.stack for p in app.t.table] == [1_200_000, 850_000, 25 * app.t.bb]
     assert app.t.positions() == ["BU", "SB", "BB"] and app.t.table[0].name == "Hero"
+    # regular antes: 1/8 of a big blind from every player
+    app.v["ante"].set("1/8bb")
+    app.v_ante_type.set("Every player")
+    app.on_setup_changed()
+    assert app.t.ante == pytest.approx(app.t.bb / 8) and app.t.ante_type == "each"
+    assert app.t.ante_total() == pytest.approx(3 * app.t.bb / 8)
     # pasted list with positions in any order
     from icmbrahzzer.ui.tk_app import parse_seat_lines
     rows = parse_seat_lines("BB: 8\nBTN 8\nSB Hero 78", app.t.bb)

@@ -73,7 +73,7 @@ def engine_hu_pushfold(stack: float, ante: float = 0.0, iterations: int = 1500):
 
     chips = 1000.0
     t = Tournament(entrants=2, players_left=2, payouts=[100, 0], sb=chips / 2, bb=chips, ante=ante * chips,
-                   button=0, table=[Player("SB", stack * chips), Player("BB", stack * chips)])
+                   ante_type="each", button=0, table=[Player("SB", stack * chips), Player("BB", stack * chips)])
     st = preset_settings("Push / fold")
     st.model = "chipev"
     st.ante_type = "each"

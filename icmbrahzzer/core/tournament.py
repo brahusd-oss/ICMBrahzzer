@@ -68,7 +68,8 @@ class Tournament:
     players_left: int = 9
     sb: float = 500
     bb: float = 1000
-    ante: float = 1000  # big blind ante by default
+    ante: float = 1000  # chips; see ante_type
+    ante_type: str = "bb"  # "bb": the big blind pays the whole ante; "each": every player pays it
     button: int = 6
     table: list[Player] = field(default_factory=list)
     hero: int = -1
@@ -132,6 +133,10 @@ class Tournament:
             return [""] * n
         return seat_positions(n, self.button % n)
 
+    def ante_total(self) -> float:
+        """Dead money from antes put in the pot each hand."""
+        return self.ante * (len(self.table) if self.ante_type == "each" else 1)
+
     def positions_in_order(self) -> list[str]:
         """Position names of this table in preflop action order."""
         n = len(self.table)
@@ -150,6 +155,8 @@ class Tournament:
             errs.append("Stacks can't be negative.")
         if not any(x > 0 for x in self.payouts):
             errs.append("The payout structure is empty.")
+        if self.ante_type not in ("bb", "each"):
+            errs.append("The ante type must be a big blind ante or an ante from every player.")
         for k in range(1, len(self.payouts)):
             if self.payouts[k] > self.payouts[k - 1] + 1e-9:
                 errs.append(f"Payouts: {_ordinal(k + 1)} place pays more than {_ordinal(k)} "

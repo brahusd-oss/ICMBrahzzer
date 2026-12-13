@@ -32,7 +32,7 @@ WINDOW_BG = "#f0f0f0"
 # ------------------------------------------------------------------ helpers
 
 def parse_num(text: str, bb: float = 0.0) -> float:
-    """'1,250,000' / '1.25m' / '850k' / '25bb' -> chips."""
+    """'1,250,000' / '1.25m' / '850k' / '25bb' / '1/8bb' -> chips."""
     t = text.strip().lower().replace(",", "").replace("$", "").replace(" ", "")
     if not t:
         raise ValueError("empty")
@@ -45,6 +45,11 @@ def parse_num(text: str, bb: float = 0.0) -> float:
         mult, t = 1e3, t[:-1]
     elif t.endswith("m"):
         mult, t = 1e6, t[:-1]
+    if "/" in t:  # a fraction, e.g. 1/8bb
+        a, b = t.split("/", 1)
+        if float(b) == 0:
+            raise ValueError("division by zero")
+        return float(a) / float(b) * mult
     return float(t) * mult
 
 
@@ -373,7 +378,11 @@ class App:
                                                         command=self.on_setup_changed))
         self._entry(lf, 3, "Small blind", self.v["sb"])
         self._entry(lf, 4, "Big blind", self.v["bb"])
-        self._entry(lf, 5, "BB ante", self.v["ante"])
+        self.v_ante_type = tk.StringVar(value="Big blind ante")
+        cb_ante = ttk.Combobox(lf, textvariable=self.v_ante_type, values=["Big blind ante", "Every player"],
+                               state="readonly", width=13)
+        cb_ante.bind("<<ComboboxSelected>>", self.on_setup_changed)
+        self._entry(lf, 5, "Ante", self.v["ante"], extra=cb_ante)
         ttk.Label(lf, text="Preset").grid(row=6, column=0, sticky="w", pady=2)
         pr = ttk.Frame(lf)
         pr.grid(row=6, column=1, columnspan=2, sticky="ew")
@@ -618,6 +627,7 @@ class App:
             v["sb"].set(fmt_num(t.sb))
             v["bb"].set(fmt_num(t.bb))
             v["ante"].set(fmt_num(t.ante))
+            self.v_ante_type.set("Every player" if t.ante_type == "each" else "Big blind ante")
             if not v["preset"].get():
                 v["preset"].set(PRESETS[0])
             v["reentries"].set(fmt_num(t.reentries))
@@ -669,12 +679,16 @@ class App:
 
         for key, label, attr, cast in (("entrants", "Entrants", "entrants", int), ("left", "Players left", "players_left", int),
                                        ("sb", "Small blind", "sb", float), ("bb", "Big blind", "bb", float),
-                                       ("ante", "BB ante", "ante", float), ("reentries", "Re-entries", "reentries", int),
+                                       ("reentries", "Re-entries", "reentries", int),
                                        ("start", "Starting stack", "starting_stack", float),
                                        ("buyin", "Buy-in", "buy_in", float)):
             x = num(key, label, cast)
             if x is not None:
                 setattr(t, attr, max(x, 0))
+        x = num("ante", "Ante", float, bb=t.bb)  # after the big blind, so "1/8bb" works
+        if x is not None:
+            t.ante = max(x, 0)
+        t.ante_type = "each" if self.v_ante_type.get() == "Every player" else "bb"
         t.entrants = max(t.entrants, 2)
         t.players_left = max(t.players_left, 2)
         t.prize_pool_override = None if self.v_pool_auto.get() else num("pool", "Prize pool")
@@ -770,7 +784,10 @@ class App:
         self.l_situation.configure(text=(
             f"{t.players_left:,} of {t.total_entries:,} entries left · {paid:,} paid · {itm}\n"
             f"Money still to be paid: {money(t.remaining_pool)} ({t.remaining_pool / pool * 100:.1f}% of pool)\n"
-            f"Average stack: {fmt_num(round(avg))} ({avg / bb:.1f} bb)"))
+            f"Average stack: {fmt_num(round(avg))} ({avg / bb:.1f} bb)"
+            + (f"\nAntes: {len(t.table)} × {t.ante / bb:g}bb = {t.ante_total() / bb:g}bb in the pot"
+               if t.ante and t.ante_type == "each" and t.bb else
+               (f"\nAnte: the big blind pays {t.ante / bb:g}bb" if t.ante and t.bb else ""))))
         total = sum(t.payouts)
         self.l_payouts.configure(text=f"{paid:,} places paid · total {money(total)} ({total / pool * 100:.1f}% of pool)")
         if t.rest_count == 0:
@@ -827,7 +844,9 @@ class App:
             seats.append(s)
         center = f"{t.players_left:,} left · {money(t.remaining_pool)} to play for"
         if t.bb:
-            center += f"\nBlinds {fmt_num(t.sb)}/{fmt_num(t.bb)}" + (f" · ante {fmt_num(t.ante)}" if t.ante else "")
+            center += f"\nBlinds {fmt_num(t.sb)}/{fmt_num(t.bb)}" + (
+                (f" · ante {fmt_num(t.ante)} each" if t.ante_type == "each" else f" · BB ante {fmt_num(t.ante)}")
+                if t.ante else "")
         self.table_view.set(seats, t.button % max(len(t.table), 1), center)
 
     @staticmethod

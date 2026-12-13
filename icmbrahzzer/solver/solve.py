@@ -109,6 +109,12 @@ class PreflopSolver:
             errs.append("The big blind must be above 0.")
         if len(self.t.table) > 9:
             errs.append("The solver handles tables of 2-9 players.")
+        if self.t.ante > 0:
+            payers = self.t.table if self.t.ante_type == "each" else [
+                p for p, pos in zip(self.t.table, self.t.positions()) if pos == "BB"]
+            for p in payers:
+                if p.stack <= self.t.ante:
+                    errs.append(f"{p.name} has no more chips than the ante; give them a bigger stack.")
         return errs
 
     def build(self, progress=None) -> Tree:
@@ -116,6 +122,7 @@ class PreflopSolver:
         if errs:
             raise ValueError("\n".join(errs))
         self.lib = E.init_tables()
+        self.settings.ante_type = self.t.ante_type  # the tournament decides who pays the ante
         ip, oop = cards.er_vectors(getattr(self, "er_factors", None))
         E.set_er(ip, oop)
         tree = Tree(self.spot(), self.settings)

@@ -37,6 +37,15 @@ def test_engine_matches_independent_heads_up_solver(stack):
     assert ((np.abs(rp - ep) > 0.6) | (np.abs(rc - ec) > 0.6)).sum() == 0
 
 
+@pytest.mark.parametrize("stack", [6, 12])
+def test_engine_matches_independent_solver_with_antes(stack):
+    rp, rc, _ = solve_hu_pushfold(stack, ante=0.125, iters=3000)   # 1/8 bb from each player
+    ep, ec, _ = engine_hu_pushfold(stack, ante=0.125)
+    assert cards.range_pct(ep) == pytest.approx(cards.range_pct(rp), abs=0.3)
+    assert cards.range_pct(ec) == pytest.approx(cards.range_pct(rc), abs=0.3)
+    assert cards.range_pct(ep) > cards.range_pct(solve_hu_pushfold(stack, iters=3000)[0])  # antes: wider shoves
+
+
 @pytest.mark.parametrize("hand, action, stack, plays", [
     ("T3s", "push", 7.4, True), ("T3s", "push", 8.0, False),    # HRC: shove up to 7.7bb
     ("Q2o", "call", 5.3, True), ("Q2o", "call", 5.9, False),    # HRC: call up to 5.6bb

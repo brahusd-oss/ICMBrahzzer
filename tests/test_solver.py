@@ -194,3 +194,31 @@ def test_tighter_lock_and_ev_loss():
     ev = r.ev[0]
     assert ev[ia, cards.INDEX["AA"]] > ev[0, cards.INDEX["AA"]]
     assert ev[0, cards.INDEX["72o"]] > ev[ia, cards.INDEX["72o"]]
+
+
+def test_every_player_antes():
+    t = example_final_table()
+    t.ante_type = "each"
+    t.ante = t.bb / 8
+    st = preset_settings("Standard (open, 3-bet, shove)")
+    st.ante_type = "each"
+    tr = _spot(t, st)
+    assert tr.nodes[0].pot == pytest.approx(t.sb + t.bb + 9 * t.ante)
+    total = sum(p.stack for p in t.table)
+    for term in tr.terms:
+        for out in term.outcomes:
+            assert sum(out) == pytest.approx(total)
+    # everyone folds to the big blind: BB wins both blinds and all 9 antes
+    nd = _walk(tr, ["Fold"] * 8)
+    term = tr.terms[nd.terminal]
+    bb_seat = t.positions().index("BB")
+    assert term.outcomes[0][bb_seat] == pytest.approx(t.table[bb_seat].stack + t.sb + 8 * t.ante)
+
+
+def test_ante_type_comes_from_the_tournament():
+    t = Tournament(entrants=3, players_left=3, payouts=[50, 30, 20], sb=50, bb=100, ante=12.5, ante_type="each",
+                   button=0, table=[Player(f"P{i}", 1500) for i in range(3)])
+    s = PreflopSolver(t, preset_settings("Push / fold"), SolveSettings(iterations=50, threads=1))
+    tr = s.build()
+    assert s.settings.ante_type == "each"
+    assert tr.nodes[0].pot == pytest.approx(150 + 3 * 12.5)
