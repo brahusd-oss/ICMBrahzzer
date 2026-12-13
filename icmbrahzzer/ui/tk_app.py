@@ -315,6 +315,7 @@ class App:
         tl.add_command(label="Generate payouts...", command=self.payout_dialog)
         tl.add_separator()
         tl.add_command(label="Preflop solver", command=lambda: self.notebook.select(self.solver_tab))
+        tl.add_command(label="Generate training data...", command=self.training_dialog)
         m.add_cascade(label="Tools", menu=tl)
         hp = tk.Menu(m, tearoff=False)
         hp.add_command(label="How to read the results", command=self.show_help)
@@ -1004,6 +1005,14 @@ class App:
         d.grab_set()
 
     # ---------------------------------------------------------- files
+    def training_dialog(self):
+        from .training_dialog import TrainingDialog
+
+        if getattr(self, "_training", None) is not None and self._training.winfo_exists():
+            self._training.lift()
+            return
+        self._training = TrainingDialog(self.root)
+
     def new_spot(self):
         self.t = Tournament(table=[Player(f"Player {i + 1}", 20000) for i in range(9)])
         self.path = None

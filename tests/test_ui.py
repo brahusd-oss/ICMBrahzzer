@@ -93,3 +93,31 @@ def test_solver_tab_solves_and_locks():
     assert "Loaded your saved solve" in tab.l_prog.cget("text")
     assert cards.range_pct(tab.res.strategy[0][nd.actions.index("All-in")]) == pytest.approx(50, abs=0.5)
     root.destroy()
+
+
+def test_training_dialog_runs_a_spot(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display available")
+    root.withdraw()
+    from icmbrahzzer.ui.tk_app import App
+    from icmbrahzzer.training import dataset
+
+    app = App(root)
+    app.training_dialog()
+    d = app._training
+    d.v_dir.set(str(tmp_path))
+    d.v_acc.set("Fast")
+    d.v_min.set("3")
+    d.v_max.set("3")
+    d.v_spots.set("1")
+    d.start()
+    for _ in range(2400):
+        root.update()
+        if d.gen is None:
+            break
+        time.sleep(0.05)
+    assert dataset.stats(tmp_path)[0] == 1
+    assert "1 spots saved" in d.l_status.cget("text")
+    root.destroy()

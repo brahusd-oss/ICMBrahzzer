@@ -73,3 +73,18 @@ python -m pytest                 # tests (needs requirements-dev.txt)
 - **When it stops**: every 50 iterations the solver measures how much its strategy still moved (the EV the previous strategy would lose with the current EVs, at every node any player reaches with at least 1% of hands). It stops once the Nash distance target is met *and* nothing is still moving (Fast / Normal / Precise set the thresholds, calibrated against the reference solves). Easy spots stop early, hard ones (deep 9-handed lines) keep going until they settle; small spots keep improving for a few seconds since it costs nothing.
 - **Saved solves**: every finished solve is remembered (about 1 MB for a 6-handed standard tree, in `%LOCALAPPDATA%\ICMBrahzzer\solves` on Windows). Solving exactly the same spot again (same stacks, payouts, antes, tree, locks and settings) loads it instantly; press Solve again to keep improving it. Solver settings has the switch and a Clear button.
 - **Warm starts were measured and are not used**: starting a new spot (or a re-solve after a node lock) from a similar solved spot gets a decent average sooner, but a few deep nodes keep swinging, so the solve takes longer to settle (6-handed lock re-solve: 1,400 iterations warm vs 500 cold, with a worse worst node).
+
+## Training data (for the strategy network)
+
+**Tools → Generate training data...** solves random, realistic spots one after another
+(3–9 players; final tables, bubbles with other tables still playing, sit-and-gos;
+6–45bb average stacks; no ante / BB ante / 1/8bb each; tree preset chosen by depth)
+and writes one compressed file per spot to
+`%LOCALAPPDATA%\ICMBrahzzer\training data` (changeable). Each file holds the
+spot's features and, for every decision node within 8 actions that the player to
+act reaches with at least 1% of hands, the strategy, range and EV per action
+for all 169 hands. It keeps Windows from sleeping while it runs and stops after
+the current spot when you press Stop. Typical cost at Normal: 10s–3 min per spot,
+0.2–5 MB each.
+
+From source: `python -m icmbrahzzer.training.generate --out FOLDER [--spots N] [--accuracy Fast|Normal|Precise] [--threads N]`.
