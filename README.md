@@ -76,9 +76,12 @@ python -m pytest                 # tests (needs requirements-dev.txt)
 
 ## Training data (for the strategy network)
 
-**Tools → Generate training data...** solves random, realistic spots one after another
-(3–9 players; final tables, bubbles with other tables still playing, sit-and-gos;
-6–45bb average stacks; no ante / BB ante / 1/8bb each; tree preset chosen by depth)
+**Tools → Generate training data...** solves random, realistic late-game MTT spots one after another:
+near the bubble, bubble (1–3 from the money), in the money, near the final-table bubble
+(two tables), final-table bubble and final table, plus optional sit-and-gos. 3–9 players at
+the table (balanced tables for multi-table stages), 9-, 8- or 6-handed final tables,
+60–3000 entrants with 10–20% paid, 6–45bb average stacks, no ante / BB ante / 1/8bb each,
+tree preset chosen by depth. Stages and the table-size range are selectable
 and writes one compressed file per spot to
 `%LOCALAPPDATA%\ICMBrahzzer\training data` (changeable). Each file holds the
 spot's features and, for every decision node within 8 actions that the player to
@@ -87,4 +90,4 @@ for all 169 hands. It keeps Windows from sleeping while it runs and stops after
 the current spot when you press Stop. Typical cost at Normal: 10s–3 min per spot,
 0.2–5 MB each.
 
-From source: `python -m icmbrahzzer.training.generate --out FOLDER [--spots N] [--accuracy Fast|Normal|Precise] [--threads N]`.
+From source: `python -m icmbrahzzer.training.generate --out FOLDER [--spots N] [--accuracy Fast|Normal|Precise] [--threads N] [--stages near_bubble,bubble,in_the_money,near_ft_bubble,ft_bubble,final_table,sit_and_go]`.

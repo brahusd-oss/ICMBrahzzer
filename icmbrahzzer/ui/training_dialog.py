@@ -14,6 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from ..training import dataset
 from ..training.generate import Generator, default_folder
+from ..training.spots import DEFAULT_STAGES, STAGES
 
 
 class TrainingDialog(tk.Toplevel):
@@ -52,6 +53,14 @@ class TrainingDialog(tk.Toplevel):
         ttk.Spinbox(pf, from_=3, to=9, width=3, textvariable=self.v_min, state="readonly").pack(side="left")
         ttk.Label(pf, text=" to ").pack(side="left")
         ttk.Spinbox(pf, from_=3, to=9, width=3, textvariable=self.v_max, state="readonly").pack(side="left")
+        ttk.Label(f, text="Stages").grid(row=6, column=0, sticky="nw", pady=(6, 0))
+        stf = ttk.Frame(f)
+        stf.grid(row=6, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
+        self.v_stages = {}
+        for i, (key, (label, _w)) in enumerate(STAGES.items()):
+            v = tk.BooleanVar(value=key in DEFAULT_STAGES)
+            self.v_stages[key] = v
+            ttk.Checkbutton(stf, text=label, variable=v).grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 12))
         ttk.Label(f, text="CPU cores").grid(row=4, column=0, sticky="w", pady=(6, 0))
         cf = ttk.Frame(f)
         cf.grid(row=4, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
@@ -66,15 +75,15 @@ class TrainingDialog(tk.Toplevel):
         ttk.Entry(sf, textvariable=self.v_spots, width=8).pack(side="left")
         ttk.Label(sf, text="spots (empty = until you press Stop)", style="Hint.TLabel").pack(side="left", padx=(6, 0))
         bt = ttk.Frame(f)
-        bt.grid(row=6, column=0, columnspan=4, sticky="w", pady=(10, 4))
+        bt.grid(row=10, column=0, columnspan=4, sticky="w", pady=(10, 4))
         self.b_start = ttk.Button(bt, text="Start", style="Big.TButton", command=self.start)
         self.b_start.pack(side="left")
         self.b_stop = ttk.Button(bt, text="Stop", command=self.stop, state="disabled")
         self.b_stop.pack(side="left", padx=(6, 0))
         self.l_status = ttk.Label(f, text="", wraplength=480, justify="left")
-        self.l_status.grid(row=7, column=0, columnspan=4, sticky="w")
+        self.l_status.grid(row=11, column=0, columnspan=4, sticky="w")
         self.log = tk.Listbox(f, height=8, width=80)
-        self.log.grid(row=8, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        self.log.grid(row=12, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         self._update_stats()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(200, self._poll)
@@ -113,7 +122,11 @@ class TrainingDialog(tk.Toplevel):
             return
         if lo > hi:
             lo, hi = hi, lo
-        self.gen = Generator(Path(self.v_dir.get()), self.v_acc.get(), threads, lo, hi)
+        stages = [k for k, v in self.v_stages.items() if v.get()]
+        if not stages:
+            messagebox.showwarning("Training data", "Tick at least one stage.", parent=self)
+            return
+        self.gen = Generator(Path(self.v_dir.get()), self.v_acc.get(), threads, lo, hi, stages=stages)
         self.t0 = time.perf_counter()
         self.b_start.configure(state="disabled")
         self.b_stop.configure(state="normal")

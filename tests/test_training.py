@@ -7,7 +7,7 @@ from icmbrahzzer.solver.solve import PreflopSolver, SolveSettings
 from icmbrahzzer.solver.tree import preset_settings
 from icmbrahzzer.training import dataset
 from icmbrahzzer.training.generate import Generator
-from icmbrahzzer.training.spots import random_spot
+from icmbrahzzer.training.spots import DEFAULT_STAGES, STAGES, random_spot
 
 
 def test_random_spots_are_valid():
@@ -19,7 +19,7 @@ def test_random_spots_are_valid():
         s = PreflopSolver(t, preset_settings(preset), SolveSettings())
         assert s.validate() == [], (info, s.validate())
         assert 3 <= len(t.table) <= 9 and t.players_left >= len(t.table)
-    assert kinds == {"final_table", "bubble", "sit_and_go"}
+    assert kinds == set(DEFAULT_STAGES)
 
 
 def test_every_table_size_range_works():
@@ -30,6 +30,28 @@ def test_every_table_size_range_works():
                 t, preset, info = random_spot(rng, lo, hi)
                 assert lo <= len(t.table) <= hi, (lo, hi, info)
                 assert PreflopSolver(t, preset_settings(preset), SolveSettings()).validate() == []
+
+
+def test_each_stage_is_what_it_says():
+    rng = np.random.default_rng(2)
+    for stage in STAGES:
+        for _ in range(40):
+            t, preset, info = random_spot(rng, 3, 9, [stage])
+            n, left, paid, ft = len(t.table), t.players_left, info["paid"], info["table_max"]
+            assert info["stage"] == stage and 3 <= n <= 9 and left >= n
+            if stage == "bubble":
+                assert paid < left <= paid + 3
+            elif stage == "near_bubble":
+                assert left > paid + 3
+            elif stage == "in_the_money":
+                assert 2 * ft < left <= paid
+            elif stage == "near_ft_bubble":
+                assert ft + 2 <= left <= 2 * ft and left <= paid
+            elif stage == "ft_bubble":
+                assert left == ft + 1
+            elif stage in ("final_table", "sit_and_go"):
+                assert left == n
+            assert PreflopSolver(t, preset_settings(preset), SolveSettings()).validate() == []
 
 
 def test_generator_writes_readable_spots(tmp_path):

@@ -20,7 +20,7 @@ import numpy as np
 from ..solver.solve import ACCURACY, PreflopSolver, SolveSettings
 from ..solver.tree import TreeTooBig, preset_settings
 from . import dataset
-from .spots import random_spot
+from .spots import DEFAULT_STAGES, STAGES, random_spot
 
 
 def default_folder() -> Path:
@@ -56,7 +56,9 @@ class KeepAwake:
 
 class Generator:
     def __init__(self, folder: Path, accuracy: str = "Normal", threads: int = 0, min_players: int = 3,
-                 max_players: int = 9, seed: int | None = None, max_nodes: int = 120_000):
+                 max_players: int = 9, seed: int | None = None, max_nodes: int = 120_000,
+                 stages: list[str] | None = None):
+        self.stages = list(stages or DEFAULT_STAGES)
         self.folder = Path(folder)
         self.accuracy = accuracy
         self.threads = threads
@@ -76,14 +78,15 @@ class Generator:
 
     def one(self):
         """Solve one random spot.  Returns (path or None, description)."""
-        t, preset, info = random_spot(self.rng, self.min_players, self.max_players)
+        t, preset, info = random_spot(self.rng, self.min_players, self.max_players, self.stages)
         st = preset_settings(preset)
         st.max_nodes = self.max_nodes
         ss = SolveSettings(**{**ACCURACY[self.accuracy], "threads": self.threads, "min_seconds": 0.0,
                               "seed": int(self.rng.integers(1 << 30))})
         s = PreflopSolver(t, st, ss)
         self.solver = s
-        desc = f"{len(t.table)}-handed {info['kind'].replace('_', ' ')}, avg {info['avg_bb']:.0f}bb, {preset}"
+        desc = (f"{STAGES[info['stage']][0]}, {len(t.table)}-handed, {info['players_left']} left / {info['paid']} paid, "
+                f"avg {info['avg_bb']:.0f}bb, {preset}")
         try:
             s.build()
         except (TreeTooBig, ValueError) as exc:
@@ -115,8 +118,10 @@ def main(argv=None):
     ap.add_argument("--min-players", type=int, default=3)
     ap.add_argument("--max-players", type=int, default=9)
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--stages", default=",".join(DEFAULT_STAGES), help="comma list of: " + ", ".join(STAGES))
     a = ap.parse_args(argv)
-    g = Generator(Path(a.out), a.accuracy, a.threads, a.min_players, a.max_players, a.seed)
+    g = Generator(Path(a.out), a.accuracy, a.threads, a.min_players, a.max_players, a.seed,
+                  stages=[x.strip() for x in a.stages.split(',') if x.strip()])
     print(f"Writing to {g.folder}. Ctrl+C to stop.")
     try:
         g.run(a.spots, lambda n, p, d: print(f"[{n}] {d}", flush=True))
