@@ -158,6 +158,8 @@ def _satellite(rng, stage: str, lo: int, hi: int):
         entrants = int(seats * ratio + rng.integers(0, int(ratio)))
         payouts = satellite_payouts(entrants, ratio)
     seats = sum(1 for p in payouts if abs(p - payouts[0]) < 1e-9)
+    if len(payouts) < 2:   # one seat and nothing else: winner-take-all, no ICM
+        return None
     if stage == "sat_last_table":
         if seats + 1 > min(hi, tmax) or seats < 1:
             return None
