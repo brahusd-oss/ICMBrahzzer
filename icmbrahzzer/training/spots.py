@@ -28,12 +28,14 @@ def _preset(rng, avg_bb: float) -> str:
 
 def random_spot(rng: np.random.Generator, min_players: int = 3, max_players: int = 9) -> tuple[Tournament, str, dict]:
     """A random spot: (tournament, tree preset name, description)."""
+    min_players = max(3, min(min_players, 9))
+    max_players = max(min_players, min(max_players, 9))
     kind = rng.choice(list(KINDS), p=list(KINDS.values()))
     bb = 1000.0
     avg_bb = float(np.exp(rng.uniform(np.log(6), np.log(45))))
     if kind == "sit_and_go":
-        entrants = int(rng.choice([6, 9]))
-        n = int(rng.integers(max(min_players, 3), min(max_players, entrants) + 1))
+        entrants = 9 if min_players > 6 else int(rng.choice([6, 9]))
+        n = int(rng.integers(min_players, min(max_players, entrants) + 1))
         payouts = {6: [65.0, 35.0], 9: [50.0, 30.0, 20.0]}[entrants]
         players_left = n
     else:
@@ -45,7 +47,7 @@ def random_spot(rng: np.random.Generator, min_players: int = 3, max_players: int
             n = int(rng.integers(min_players, max_players + 1))
             players_left = n
         else:  # near the money with other tables still playing
-            n = int(rng.integers(max(min_players, 6), max_players + 1))
+            n = int(rng.integers(max(min_players, min(6, max_players)), max_players + 1))
             players_left = max(n, paid + int(rng.integers(-2, 12)))
             players_left = min(players_left, entrants)
     stacks = _stacks(rng, n, avg_bb)

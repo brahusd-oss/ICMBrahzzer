@@ -22,6 +22,16 @@ def test_random_spots_are_valid():
     assert kinds == {"final_table", "bubble", "sit_and_go"}
 
 
+def test_every_table_size_range_works():
+    rng = np.random.default_rng(1)
+    for lo in range(3, 10):
+        for hi in range(lo, 10):
+            for _ in range(30):
+                t, preset, info = random_spot(rng, lo, hi)
+                assert lo <= len(t.table) <= hi, (lo, hi, info)
+                assert PreflopSolver(t, preset_settings(preset), SolveSettings()).validate() == []
+
+
 def test_generator_writes_readable_spots(tmp_path):
     g = Generator(tmp_path, accuracy="Fast", threads=2, min_players=3, max_players=4, seed=3)
     g.run(spots=2)
