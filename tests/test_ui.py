@@ -86,4 +86,10 @@ def test_solver_tab_solves_and_locks():
     assert cards.range_pct(tab.res.strategy[0][nd.actions.index("All-in")]) == pytest.approx(50, abs=0.5)
     saved = tab.to_dict()
     assert saved["locks"] and saved["tree"]["limp"] == "sb"
+    # reopening the same spot: the saved solve loads instantly instead of solving again
+    tab.from_dict(saved)
+    tab.solve()
+    wait()
+    assert "Loaded your saved solve" in tab.l_prog.cget("text")
+    assert cards.range_pct(tab.res.strategy[0][nd.actions.index("All-in")]) == pytest.approx(50, abs=0.5)
     root.destroy()

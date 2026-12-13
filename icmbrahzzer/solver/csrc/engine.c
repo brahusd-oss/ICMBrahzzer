@@ -545,6 +545,8 @@ typedef struct {
     int iter;
     double dcfr_alpha, dcfr_beta, dcfr_gamma;
     int regret_norm;    /* 1: regret updates divided by the opponents' reach of the node */
+    float *warm;        /* warm-start regrets, added to the real ones and fading out (NULL = none) */
+    float warm_decay;
     int exact_mw;       /* 1: exact-over-ranges multiway showdowns (samples = boards); 0: Monte Carlo deals */
     int blk_on;         /* add the cached card-removal correction to exact multiway values */
     int blk_refresh;    /* set during an iteration/evaluation when corrections are recomputed */
@@ -669,7 +671,7 @@ EXPORT void sv_free(void *p) {
     if (!S) return;
     free(S->type); free(S->player); free(S->nact); free(S->child0); free(S->children); free(S->term);
     free(S->t_kind); free(S->t_k); free(S->t_act); free(S->t_ip); free(S->t_off); free(S->outv);
-    free(S->slot); free(S->subtree); free(S->frontier); free(S->blk_off); free(S->blk_n); free(S->blk);
+    free(S->slot); free(S->subtree); free(S->frontier); free(S->blk_off); free(S->blk_n); free(S->blk); free(S->warm);
     for (int i = 0; i < S->nctx; i++) ctx_free(S->ctx[i]);
     for (int i = 0; i < S->cap_tasks; i++) { free(S->tasks[i].reach); free(S->tasks[i].out); }
     free(S->tasks); free(S->task_order);
@@ -693,6 +695,8 @@ EXPORT void sv_clear_locks(void *p) {
 
 EXPORT void sv_reset(void *p) {
     solver_t *S = (solver_t *)p;
+    free(S->warm);
+    S->warm = NULL;
     memset(S->regret, 0, sizeof(float) * (size_t)S->n_slots * NCLS);
     memset(S->ssum, 0, sizeof(float) * (size_t)S->n_slots * NCLS);
     S->iter = 0;
@@ -727,18 +731,21 @@ static void cur_strategy(solver_t *S, int node, float *sig, int use_avg) {
     int A = S->nact[node], base = S->slot[node];
     const unsigned char *lm = S->lock_mask + (size_t)node * NCLS;
     const float *src = use_avg ? S->ssum : S->regret;
+    const float *wrm = use_avg ? NULL : S->warm;
     for (int h = 0; h < NCLS; h++) {
         if (lm[h]) {
             for (int a = 0; a < A; a++) sig[a * NCLS + h] = S->lock_strat[(size_t)(base + a) * NCLS + h];
             continue;
         }
-        double tot = 0;
+        double tot = 0, xs[MAXA];
         for (int a = 0; a < A; a++) {
-            double x = src[(size_t)(base + a) * NCLS + h];
+            size_t ix = (size_t)(base + a) * NCLS + h;
+            double x = src[ix] + (wrm ? wrm[ix] : 0.0f);
+            xs[a] = x;
             if (x > 0) tot += x;
         }
         for (int a = 0; a < A; a++) {
-            double x = src[(size_t)(base + a) * NCLS + h];
+            double x = xs[a];
             sig[a * NCLS + h] = tot > 0 ? (float)((x > 0 ? x : 0) / tot) : 1.0f / A;
         }
     }
@@ -1677,6 +1684,10 @@ static void discount_all(solver_t *S, int t) {
     size_t cnt = (size_t)S->n_slots * NCLS;
     float *r = S->regret;
     for (size_t i = 0; i < cnt; i++) r[i] *= r[i] > 0 ? pos : neg;
+    if (S->warm) {
+        float d = S->warm_decay;
+        for (size_t i = 0; i < cnt; i++) S->warm[i] *= d;
+    }
 }
 
 /* Runs up to `iters` DCFR iterations; stops early when *stop becomes nonzero. */
@@ -1771,3 +1782,47 @@ EXPORT void sv_debug_terminal(void *ptr, int t, const float *reach, int mode, in
 }
 
 EXPORT int sv_iterations(void *p) { return ((solver_t *)p)->iter; }
+
+/* Warm starts: copy the regrets out of a solve, or into one (n_slots x 169 floats). */
+EXPORT void sv_get_regrets(void *p, float *out) {
+    solver_t *S = (solver_t *)p;
+    memcpy(out, S->regret, sizeof(float) * (size_t)S->n_slots * NCLS);
+}
+
+/* Restore a saved solve: regrets and average strategy (strategy sums, any scale). */
+EXPORT void sv_set_state(void *p, const float *regret, const float *ssum, int iter0) {
+    solver_t *S = (solver_t *)p;
+    free(S->warm);
+    S->warm = NULL;
+    memcpy(S->regret, regret, sizeof(float) * (size_t)S->n_slots * NCLS);
+    memcpy(S->ssum, ssum, sizeof(float) * (size_t)S->n_slots * NCLS);
+    S->iter = iter0;
+}
+
+EXPORT void sv_get_ssum(void *p, float *out) {
+    solver_t *S = (solver_t *)p;
+    memcpy(out, S->ssum, sizeof(float) * (size_t)S->n_slots * NCLS);
+}
+
+/* Warm start that fades: `in` is added to the regrets when picking strategies and is
+ * multiplied by `decay` every iteration.  decay <= 0 removes it. */
+EXPORT void sv_set_warm(void *p, const float *in, float decay, int iter0) {
+    solver_t *S = (solver_t *)p;
+    free(S->warm);
+    S->warm = NULL;
+    memset(S->regret, 0, sizeof(float) * (size_t)S->n_slots * NCLS);
+    memset(S->ssum, 0, sizeof(float) * (size_t)S->n_slots * NCLS);
+    S->iter = iter0;
+    if (decay <= 0 || !in) return;
+    S->warm = (float *)malloc(sizeof(float) * (size_t)S->n_slots * NCLS);
+    memcpy(S->warm, in, sizeof(float) * (size_t)S->n_slots * NCLS);
+    S->warm_decay = decay;
+}
+
+/* iter0: iteration count to continue from (sets how strongly DCFR discounts what follows). */
+EXPORT void sv_set_regrets(void *p, const float *in, int iter0) {
+    solver_t *S = (solver_t *)p;
+    memcpy(S->regret, in, sizeof(float) * (size_t)S->n_slots * NCLS);
+    memset(S->ssum, 0, sizeof(float) * (size_t)S->n_slots * NCLS);
+    S->iter = iter0;
+}

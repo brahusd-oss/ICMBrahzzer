@@ -30,8 +30,12 @@ MAXK = 7
 
 @dataclass
 class SolveSettings:
-    iterations: int = 1500
-    min_iterations: int = 600        # never stop on the distance target before this many
+    iterations: int = 2000
+    min_iterations: int = 200        # never stop on the distance target before this many
+    stable_mean: float = 0.001       # and only once the strategy has stopped moving: mean ...
+    stable_worst: float = 0.15       # ... and worst node change since the last check (% of the pool)
+    min_seconds: float = 3.0         # small spots: keep improving for at least this long (it's free)
+    library: bool = True             # remember solves; solving exactly the same spot again loads instantly
     target_pct: float = 0.02     # stop when Nash distance <= this % of the pool (ICM) / of a big blind x100 (chip EV)
     samples: int = 8             # boards per multiway pot per iteration
     eval_samples: int = 128      # boards per multiway pot when computing final EVs
@@ -49,12 +53,17 @@ class SolveSettings:
 # min_iterations: the overall Nash distance gets tiny long before rarely reached
 # nodes (e.g. a 3-way all-in) settle, so never stop before this many iterations.
 # Measured against the golden references (icmbrahzzer.validation).
+# The solve stops when the Nash distance is under target_pct AND the strategy has stopped
+# moving: since the last check, the average node changed by at most stable_mean and the worst
+# by at most stable_worst (both as the EV the old strategy would lose, % of the pool).
+# Calibrated against the reference solves (icmbrahzzer.validation).
 ACCURACY = {
-    "Fast": dict(iterations=400, target_pct=0.1, samples=4, eval_samples=64, min_iterations=150, blocker_deals=16),
-    "Normal": dict(iterations=1500, target_pct=0.02, samples=8, eval_samples=128, min_iterations=600,
-                   blocker_deals=32),
-    "Precise": dict(iterations=4000, target_pct=0.005, samples=16, eval_samples=256, min_iterations=1500,
-                    blocker_deals=64),
+    "Fast": dict(iterations=600, target_pct=0.1, samples=4, eval_samples=64, min_iterations=100,
+                 stable_mean=0.004, stable_worst=1.0, blocker_deals=16, min_seconds=0.5),
+    "Normal": dict(iterations=2000, target_pct=0.02, samples=8, eval_samples=128, min_iterations=200,
+                   stable_mean=0.001, stable_worst=0.15, blocker_deals=32, min_seconds=3.0),
+    "Precise": dict(iterations=5000, target_pct=0.005, samples=16, eval_samples=256, min_iterations=400,
+                    stable_mean=0.0004, stable_worst=0.05, blocker_deals=64, min_seconds=10.0),
 }
 
 
@@ -242,6 +251,8 @@ class PreflopSolver:
         start = time.perf_counter()
         chunk = 5
         last_check = 0
+        prev = None
+        self.last_stability = None
         while done < total and not self._stop.value:
             step = min(chunk, total - done)
             k = self.lib.sv_run(self.handle, step, C.byref(self._stop))
@@ -253,8 +264,13 @@ class PreflopSolver:
                 last_check = done
                 res = self.results(samples=max(ss.samples * 4, 32), keep=False)
                 dist = self.distance_pct(res)
-                self.history.append((self.iterations, dist))
-                if dist <= target and self.iterations >= min(total, ss.min_iterations):
+                stab = self.stability(prev, res) if prev is not None else None
+                prev = self._strategies(res)
+                self.last_stability = stab
+                self.history.append((self.iterations, dist, stab))
+                settled = stab is not None and stab[0] <= ss.stable_mean and stab[1] <= ss.stable_worst
+                long_enough = time.perf_counter() - start >= ss.min_seconds
+                if dist <= target and settled and long_enough and self.iterations >= min(total, ss.min_iterations):
                     if progress:
                         progress(done, total, dist, res)
                     break
@@ -262,6 +278,41 @@ class PreflopSolver:
                 progress(done, total, dist, res)
         self.seconds += time.perf_counter() - start
         return self.results()
+
+    def _strategies(self, res: Results, min_mass: float = 0.01) -> dict:
+        out = {}
+        for nd in self.tree.nodes:
+            if nd.terminal >= 0:
+                continue
+            r = res.reach[nd.id]
+            if float((cards.COMBOS * r).sum()) < min_mass * 1326:
+                continue
+            out[nd.id] = res.strategy[nd.id].copy()
+        return out
+
+    def stability(self, prev: dict, res: Results) -> tuple[float, float]:
+        """How much the strategy still moved since the last check, judged by what the
+        old strategy would lose with the current EVs (per hand reaching a node, % of the
+        pool, or bb x 100 in chip EV): (mean over nodes, worst node)."""
+        if self.settings.model == "icm":
+            scale = 100.0 / self.pool
+        else:  # chip EV: % of all chips at the table (in bb), comparable to % of the pool
+            scale = 100.0 * self.t.bb / max(sum(p.stack for p in self.t.table), 1e-9)
+        gaps = []
+        for nid, old in prev.items():
+            ev = res.ev[nid]
+            w = cards.COMBOS * res.reach[nid]
+            tot = float(w.sum())
+            if tot <= 0 or not np.isfinite(ev).any():
+                continue
+            ev = np.nan_to_num(ev, nan=-1e9)
+            best = ev.max(axis=0)
+            lo = float((w * (best - (old * ev).sum(axis=0))).sum()) / tot
+            ln = float((w * (best - (res.strategy[nid] * ev).sum(axis=0))).sum()) / tot
+            gaps.append(max(0.0, lo - ln) * scale)
+        if not gaps:
+            return (0.0, 0.0)
+        return (float(np.mean(gaps)), float(np.max(gaps)))
 
     def distance_pct(self, res: Results) -> float:
         """Largest gain any player could get by deviating, as % of the prize pool (ICM) or in bb/100 hands (chip EV)."""

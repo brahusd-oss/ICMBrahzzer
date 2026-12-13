@@ -90,6 +90,11 @@ def _bind(lib):
         "sv_run": (i, [vp, i, ip]),
         "sv_evaluate": (None, [vp, i, f, f, f, d, d]),
         "sv_iterations": (i, [vp]),
+        "sv_get_regrets": (None, [vp, f]),
+        "sv_set_regrets": (None, [vp, f, i]),
+        "sv_set_warm": (None, [vp, f, C.c_float, i]),
+        "sv_set_state": (None, [vp, f, f, i]),
+        "sv_get_ssum": (None, [vp, f]),
         "sv_set_threads": (i, [vp, i]),
         "sv_debug_terminal": (None, [vp, i, f, i, i, d]),
     }

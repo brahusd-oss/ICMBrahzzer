@@ -150,9 +150,9 @@ PRESET_INFO = {
 }
 
 ACCURACY_INFO = {
-    "Fast": "Quick look: 150-400 iterations, stops at 0.1% Nash distance.",
-    "Normal": "Good for study: 600-1,500 iterations, stops at 0.02% Nash distance.",
-    "Precise": "Slow and exact: 1,500-4,000 iterations, stops at 0.005% Nash distance.",
+    "Fast": "Quick look: stops as soon as the strategy roughly settles.",
+    "Normal": "Good for study: stops once nothing is still moving (0.02% Nash distance).",
+    "Precise": "Slow and exact: stops only when every line has settled (0.005% Nash distance).",
     "Custom": "Your own numbers (More...).",
 }
 
@@ -488,7 +488,7 @@ class ERDialog(_Dialog):
 
 
 class SolverDialog(_Dialog):
-    def __init__(self, master, ss: SolveSettings, on_ok):
+    def __init__(self, master, ss: SolveSettings, on_ok, library=None):
         super().__init__(master, "Solver settings: accuracy and speed")
         self.on_ok = on_ok
         b = self.body
@@ -507,6 +507,20 @@ class SolverDialog(_Dialog):
         self.v_threads = tk.StringVar(value=str(ss.threads))
         ttk.Spinbox(f, from_=0, to=64, width=5, textvariable=self.v_threads).grid(row=0, column=1, sticky="w", padx=8)
         ttk.Label(f, text="0 = all cores", style="Hint.TLabel").grid(row=0, column=2, sticky="w")
+        self.v_lib = tk.BooleanVar(value=ss.library)
+        ttk.Checkbutton(f, text="Remember solves: solving exactly the same spot again loads instantly",
+                        variable=self.v_lib).grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        if library is not None:
+            lf = ttk.Frame(f)
+            lf.grid(row=2, column=0, columnspan=3, sticky="w")
+            n, mb = library.stats()
+            self.l_lib = ttk.Label(lf, text=f"{n} saved solve(s), {mb:.1f} MB", style="Hint.TLabel")
+            self.l_lib.pack(side="left")
+
+            def clear():
+                library.clear()
+                self.l_lib.configure(text="0 saved solves")
+            ttk.Button(lf, text="Clear", command=clear).pack(side="left", padx=(8, 0))
         self.v_adv = tk.BooleanVar(value=accuracy_name(ss) == "Custom")
         ttk.Checkbutton(b, text="Show advanced numbers", variable=self.v_adv, command=self._adv).grid(
             row=2, column=0, sticky="w", padx=4, pady=(4, 0))
@@ -514,6 +528,8 @@ class SolverDialog(_Dialog):
         self.v = {}
         rows = [("Max iterations", "iterations", ss.iterations, "upper limit; it usually stops earlier"),
                 ("Min iterations", "min_iterations", ss.min_iterations, "never stops before this"),
+                ("Stop when the average node moves less than", "stable_mean", ss.stable_mean, "% of pool per check"),
+                ("... and the most-changing node less than", "stable_worst", ss.stable_worst, "% of pool per check"),
                 ("Stop at Nash distance %", "target_pct", ss.target_pct, ""),
                 ("Boards per 3+ player pot, per iteration", "samples", ss.samples,
                  "every range is counted exactly on each board"),
@@ -558,12 +574,17 @@ class SolverDialog(_Dialog):
             new = SolveSettings(
                 iterations=int(float(self.v["iterations"].get())), target_pct=float(self.v["target_pct"].get()),
                 min_iterations=max(0, int(float(self.v["min_iterations"].get()))),
+                stable_mean=float(self.v["stable_mean"].get()), stable_worst=float(self.v["stable_worst"].get()),
                 samples=max(2, int(float(self.v["samples"].get()))),
                 eval_samples=max(16, int(float(self.v["eval_samples"].get()))),
                 blocker_deals=max(4, int(float(self.v["blocker_deals"].get()))),
                 check_every=max(5, int(float(self.v["check_every"].get()))),
                 icm_trials=max(1000, int(float(self.v["icm_trials"].get()))),
-                threads=max(0, int(float(self.v_threads.get() or 0))))
+                threads=max(0, int(float(self.v_threads.get() or 0))), library=bool(self.v_lib.get()))
+            d = ACCURACY.get(self.v_mode.get())
+            if d:  # presets also carry the stopping rule
+                for k, val in d.items():
+                    setattr(new, k, val)
         except ValueError as exc:
             messagebox.showwarning("Solver settings", f"Check the numbers: {exc}", parent=self)
             return
@@ -813,8 +834,14 @@ class SolverTab(ttk.Frame):
         def ok(ss):
             self.solve_settings = ss
             self._show_summary()
-        SolverDialog(self.winfo_toplevel(), self.solve_settings, ok)
+        SolverDialog(self.winfo_toplevel(), self.solve_settings, ok, library=self.library())
         self._show_summary()
+
+    def library(self):
+        from ..solver.library import Library
+        if getattr(self, "_library", None) is None:
+            self._library = Library()
+        return self._library
 
     def signature(self) -> str:
         t = json.loads(self.app.t.to_json())
@@ -877,18 +904,33 @@ class SolverTab(ttk.Frame):
         ss = self.solve_settings
         saved = self.saved_locks
 
+        lib = self.library() if ss.library else None
+        locks_changed = self.dirty_locks
+
         def work():
             try:
                 if rebuild:
                     solver.build(progress=lambda m: self.q.put(("msg", m)))
                     n = solver.import_locks(saved)
                     self.q.put(("built", (solver, n, len(saved))))
-                else:
-                    solver.reset()
+                    entry = lib.find(solver) if lib else None
+                    if entry:
+                        lib.load_into(solver, entry)
+                        res = solver.results()
+                        self.q.put(("loaded", (res, entry)))
+                        return
+                elif locks_changed:
+                    solver.reset()  # locks changed: solve again from scratch (measured faster than warm starts)
+                # otherwise: keep improving the current solution
 
                 def prog(i, total, dist, res):
                     self.q.put(("prog", (i, total, dist, res)))
                 res = solver.run(ss.iterations, prog)
+                if lib:
+                    try:
+                        lib.save(solver, res)
+                    except OSError:
+                        pass
                 self.q.put(("done", res))
             except TreeTooBig as exc:
                 self.q.put(("error", str(exc)))
@@ -927,10 +969,25 @@ class SolverTab(ttk.Frame):
                     if dist is not None:
                         unit = "% of pool" if self.solver.settings.model == "icm" else " bb/100"
                         txt += f" · Nash distance {dist:.3f}{unit}"
+                        st = getattr(self.solver, "last_stability", None)
+                        if st is not None:
+                            txt += f" · still moving: avg {st[0]:.4f}%, most {st[1]:.3f}%"
                     self.l_prog.configure(text=txt)
                     if res is not None:
                         self.res = res
                         self.refresh()
+                elif kind == "loaded":
+                    res, entry = payload
+                    self.res = res
+                    self.busy = False
+                    self.dirty_locks = False
+                    self.b_solve.configure(state="normal")
+                    self.b_stop.configure(state="disabled")
+                    self.pb["value"] = 1000
+                    self.l_prog.configure(text=(
+                        f"Loaded your saved solve of this exact spot ({entry['iterations']:,} iterations). "
+                        "Press Solve again to keep improving it."))
+                    self.refresh()
                 elif kind == "done":
                     self.res = payload
                     self.busy = False

@@ -222,3 +222,41 @@ def test_ante_type_comes_from_the_tournament():
     tr = s.build()
     assert s.settings.ante_type == "each"
     assert tr.nodes[0].pot == pytest.approx(150 + 3 * 12.5)
+
+
+def test_library_exact_repeat_loads_instantly(tmp_path):
+    import copy
+
+    from icmbrahzzer.solver.library import Library
+    t, s = _three_handed()
+    r = s.run()
+    lib = Library(tmp_path)
+    lib.save(s, r)
+    assert lib.stats()[0] == 1
+    # the same spot again: found and loaded with the same strategies
+    s2 = PreflopSolver(copy.deepcopy(t), preset_settings("Push / fold"), SolveSettings(threads=2))
+    s2.build()
+    e = lib.find(s2)
+    assert e is not None and lib.load_into(s2, e) == pytest.approx(1.0)
+    r2 = s2.results()
+    for a, b in zip(r.strategy, r2.strategy):
+        if a is not None:
+            assert np.abs(a - b).max() < 1e-3
+    # a different stack is a different spot
+    t3 = copy.deepcopy(t)
+    t3.table[0].stack += 100
+    s3 = PreflopSolver(t3, preset_settings("Push / fold"), SolveSettings(threads=2))
+    s3.build()
+    assert lib.find(s3) is None
+    lib.clear()
+    assert lib.stats()[0] == 0
+
+
+def test_adaptive_stop_waits_until_the_strategy_settles():
+    from icmbrahzzer.solver.solve import ACCURACY
+    t, s = _three_handed()
+    s.solve_settings = SolveSettings(**{**ACCURACY["Normal"], "min_seconds": 0, "threads": 2})
+    s.run()
+    assert s.iterations < ACCURACY["Normal"]["iterations"]   # stopped early ...
+    mean, worst = s.last_stability                            # ... because nothing was moving
+    assert mean <= ACCURACY["Normal"]["stable_mean"] and worst <= ACCURACY["Normal"]["stable_worst"]
