@@ -30,19 +30,28 @@ def default_folder() -> Path:
     return Path.home() / ".local" / "share" / "icmbrahzzer" / "training-data"
 
 
+def _set_execution_state(flags: int) -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        f = ctypes.windll.kernel32.SetThreadExecutionState
+        f.argtypes = [ctypes.c_uint32]
+        f.restype = ctypes.c_uint32
+        f(flags)
+    except Exception:  # never let power management stop the run
+        pass
+
+
 class KeepAwake:
     """Stops Windows from sleeping while the batch runs (the screen may still turn off)."""
 
     def __enter__(self):
-        if sys.platform == "win32":
-            import ctypes
-            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001)  # CONTINUOUS | SYSTEM_REQUIRED
+        _set_execution_state(0x80000000 | 0x00000001)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED
         return self
 
     def __exit__(self, *exc):
-        if sys.platform == "win32":
-            import ctypes
-            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+        _set_execution_state(0x80000000)
 
 
 class Generator:

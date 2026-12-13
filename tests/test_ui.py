@@ -118,6 +118,6 @@ def test_training_dialog_runs_a_spot(tmp_path):
         if d.gen is None:
             break
         time.sleep(0.05)
-    assert dataset.stats(tmp_path)[0] == 1
+    assert dataset.stats(tmp_path)[0] == 1, d.log.get(0, "end")
     assert "1 spots saved" in d.l_status.cget("text")
     root.destroy()
