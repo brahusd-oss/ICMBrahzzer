@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from ..training import dataset
 from ..training.generate import Generator, default_folder
-from ..training.spots import DEFAULT_STAGES, STAGES
+from ..training.spots import DEFAULT_SAT_STAGES, DEFAULT_STAGES, SAT_STAGES, STAGES
 
 
 class TrainingDialog(tk.Toplevel):
@@ -53,14 +53,26 @@ class TrainingDialog(tk.Toplevel):
         ttk.Spinbox(pf, from_=3, to=9, width=3, textvariable=self.v_min, state="readonly").pack(side="left")
         ttk.Label(pf, text=" to ").pack(side="left")
         ttk.Spinbox(pf, from_=3, to=9, width=3, textvariable=self.v_max, state="readonly").pack(side="left")
-        ttk.Label(f, text="Stages").grid(row=6, column=0, sticky="nw", pady=(6, 0))
-        stf = ttk.Frame(f)
-        stf.grid(row=6, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
-        self.v_stages = {}
-        for i, (key, (label, _w)) in enumerate(STAGES.items()):
-            v = tk.BooleanVar(value=key in DEFAULT_STAGES)
-            self.v_stages[key] = v
-            ttk.Checkbutton(stf, text=label, variable=v).grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 12))
+        ttk.Label(f, text="Tournament type").grid(row=6, column=0, sticky="w", pady=(6, 0))
+        self.v_sat = tk.BooleanVar(value=False)
+        satf = ttk.Frame(f)
+        satf.grid(row=6, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
+        ttk.Checkbutton(satf, text="Satellites", variable=self.v_sat, command=self._show_stages).pack(side="left")
+        self.l_sat = ttk.Label(satf, text="", style="Hint.TLabel")
+        self.l_sat.pack(side="left", padx=(8, 0))
+        ttk.Label(f, text="Stages").grid(row=7, column=0, sticky="nw", pady=(6, 0))
+        self.stage_frames = {}
+        self.v_stages, self.v_sat_stages = {}, {}
+        for sat, table, default, store in ((False, STAGES, DEFAULT_STAGES, self.v_stages),
+                                           (True, SAT_STAGES, DEFAULT_SAT_STAGES, self.v_sat_stages)):
+            stf = ttk.Frame(f)
+            self.stage_frames[sat] = stf
+            for i, (key, (label, _w)) in enumerate(table.items()):
+                v = tk.BooleanVar(value=key in default)
+                store[key] = v
+                ttk.Checkbutton(stf, text=label, variable=v).grid(row=i // 3, column=i % 3, sticky="w",
+                                                                   padx=(0, 12))
+        self._show_stages()
         ttk.Label(f, text="CPU cores").grid(row=4, column=0, sticky="w", pady=(6, 0))
         cf = ttk.Frame(f)
         cf.grid(row=4, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
@@ -87,6 +99,13 @@ class TrainingDialog(tk.Toplevel):
         self._update_stats()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(200, self._poll)
+
+    def _show_stages(self):
+        sat = self.v_sat.get()
+        self.stage_frames[not sat].grid_forget()
+        self.stage_frames[sat].grid(row=7, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
+        self.l_sat.configure(text="On: only satellites (every seat worth the same, leftover cash to the next "
+                                  "place out)." if sat else "Off: only regular ICM tournaments (paid ladders).")
 
     def _browse(self):
         d = filedialog.askdirectory(parent=self, initialdir=self.v_dir.get())
@@ -122,11 +141,13 @@ class TrainingDialog(tk.Toplevel):
             return
         if lo > hi:
             lo, hi = hi, lo
-        stages = [k for k, v in self.v_stages.items() if v.get()]
+        sat = self.v_sat.get()
+        stages = [k for k, v in (self.v_sat_stages if sat else self.v_stages).items() if v.get()]
         if not stages:
             messagebox.showwarning("Training data", "Tick at least one stage.", parent=self)
             return
-        self.gen = Generator(Path(self.v_dir.get()), self.v_acc.get(), threads, lo, hi, stages=stages)
+        self.gen = Generator(Path(self.v_dir.get()), self.v_acc.get(), threads, lo, hi, stages=stages,
+                             satellite=sat)
         self.t0 = time.perf_counter()
         self.b_start.configure(state="disabled")
         self.b_stop.configure(state="normal")

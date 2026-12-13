@@ -1,13 +1,10 @@
-import time
-
 import numpy as np
-import pytest
 
 from icmbrahzzer.solver.solve import PreflopSolver, SolveSettings
 from icmbrahzzer.solver.tree import preset_settings
 from icmbrahzzer.training import dataset
 from icmbrahzzer.training.generate import Generator
-from icmbrahzzer.training.spots import DEFAULT_STAGES, STAGES, random_spot
+from icmbrahzzer.training.spots import DEFAULT_STAGES, SAT_STAGES, STAGES, random_spot, satellite_payouts
 
 
 def test_random_spots_are_valid():
@@ -49,9 +46,47 @@ def test_each_stage_is_what_it_says():
                 assert ft + 2 <= left <= 2 * ft and left <= paid
             elif stage == "ft_bubble":
                 assert left == ft + 1
+            elif stage == "satellite":
+                seats = info["seats"]
+                pay = t.payouts
+                assert seats >= 2 and left > seats and all(p == pay[0] for p in pay[:seats])
+                assert len(pay) in (seats, seats + 1) and (len(pay) == seats or 0 < pay[seats] < pay[0])
             elif stage in ("final_table", "sit_and_go"):
                 assert left == n
             assert PreflopSolver(t, preset_settings(preset), SolveSettings()).validate() == []
+
+
+def test_satellite_payouts_follow_site_rules():
+    # 38 x $10 into $110 seats: 3 seats, $50 to 4th (the classic lobby example)
+    assert satellite_payouts(38, 11.0) == [11.0, 11.0, 11.0, 5.0]
+    assert satellite_payouts(40, 10.0) == [10.0] * 4            # exact: no leftover
+    assert satellite_payouts(30, 10.0, guaranteed=5) == [10.0] * 5   # overlay
+
+
+def test_satellite_toggle_separates_spot_types():
+    rng = np.random.default_rng(4)
+    for stage in SAT_STAGES:
+        for _ in range(60):
+            t, preset, info = random_spot(rng, 3, 9, [stage], satellite=True)
+            pay = t.payouts
+            seats = info["seats"]
+            assert info["satellite"] and info["stage"] in SAT_STAGES
+            assert all(p == pay[0] for p in pay[:seats])
+            assert len(pay) - seats in (0, 1) and (len(pay) == seats or 0 < pay[-1] < pay[0])
+            assert t.players_left > seats and 3 <= len(t.table) <= 9
+            assert len(pay) > 1, "winner-take-all has no ICM"
+            if stage == "sat_bubble":
+                assert t.players_left <= seats + 3
+            if stage in ("sat_last_table", "sat_single_table"):
+                assert t.players_left == len(t.table)
+            assert PreflopSolver(t, preset_settings(preset), SolveSettings()).validate() == []
+    for lo in range(3, 10):
+        for hi in range(lo, 10):
+            t, _, info = random_spot(rng, lo, hi, satellite=True)
+            assert lo <= len(t.table) <= hi and info["satellite"]
+    for _ in range(100):   # regular mode never draws a satellite
+        _, _, info = random_spot(rng, satellite=False)
+        assert not info["satellite"] and info["stage"] in STAGES
 
 
 def test_generator_writes_readable_spots(tmp_path):
