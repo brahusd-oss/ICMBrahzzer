@@ -59,9 +59,20 @@ def satellite_payouts(entrants: int, ratio: float, guaranteed: int = 0) -> list[
     return [float(ratio)] * seats + ([round(left, 6)] if left > 1e-9 else [])
 
 
+MIN_STACK_BB = 1.2
+MAX_STACK_BB = 75.0   # hard limit for every player, at the table and off it
+
+
 def _stacks(rng, n: int, avg_bb: float) -> list[float]:
+    """Stacks spread around avg_bb, redrawn (not clipped) when outside the limits so
+    nobody piles up at exactly the cap."""
     s = np.exp(rng.normal(np.log(avg_bb), 0.6, n))
-    return list(np.clip(s, 1.2, 150.0))
+    for _ in range(100):
+        bad = (s < MIN_STACK_BB) | (s > MAX_STACK_BB)
+        if not bad.any():
+            break
+        s[bad] = np.exp(rng.normal(np.log(avg_bb), 0.6, int(bad.sum())))
+    return list(np.clip(s, MIN_STACK_BB, MAX_STACK_BB))
 
 
 def _preset(rng, avg_bb: float) -> str:

@@ -80,7 +80,7 @@ python -m pytest                 # tests (needs requirements-dev.txt)
 near the bubble, bubble (1–3 from the money), in the money, near the final-table bubble
 (two tables), final-table bubble and final table, plus optional sit-and-gos. 3–9 players at
 the table (balanced tables for multi-table stages), 9-, 8- or 6-handed final tables,
-60–3000 entrants with 10–20% paid, 6–45bb average stacks, no ante / BB ante / 1/8bb each,
+60–3000 entrants with 10–20% paid, 6–45bb average stacks (every player 1.2–75bb, hard limit), no ante / BB ante / 1/8bb each,
 tree preset chosen by depth. Stages and the table-size range are selectable.
 
 The **Satellites** switch makes a run satellite-only (off = regular ICM only, never mixed):

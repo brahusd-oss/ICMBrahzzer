@@ -89,6 +89,18 @@ def test_satellite_toggle_separates_spot_types():
         assert not info["satellite"] and info["stage"] in STAGES
 
 
+def test_no_stack_above_75bb():
+    rng = np.random.default_rng(9)
+    top = 0.0
+    for sat in (False, True):
+        for _ in range(500):
+            t, _, _ = random_spot(rng, satellite=sat)
+            stacks = [p.stack / t.bb for p in t.table] + [x / t.bb for x in (t.field_explicit or [])]
+            assert 1.2 <= min(stacks) and max(stacks) <= 75.0
+            top = max(top, max(stacks))
+    assert top > 60   # deep spots still happen
+
+
 def test_generator_writes_readable_spots(tmp_path):
     g = Generator(tmp_path, accuracy="Fast", threads=2, min_players=3, max_players=4, seed=3)
     g.run(spots=2)
