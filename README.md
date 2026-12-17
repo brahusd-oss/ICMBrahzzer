@@ -98,3 +98,33 @@ the current spot when you press Stop. Typical cost at Normal: 10s–3 min per sp
 0.2–5 MB each.
 
 From source: `python -m icmbrahzzer.training.generate --out FOLDER [--spots N] [--accuracy Fast|Normal|Precise] [--threads N] [--satellite] [--stages near_bubble,bubble,in_the_money,near_ft_bubble,ft_bubble,final_table,sit_and_go]`.
+
+## Leak Finder (separate program)
+
+`ICMBrahzzer-LeakFinder.exe` (or `python -m icmbrahzzer.leaks`) grades your preflop tournament
+decisions against ICM solves from the same engine.
+
+1. **Import** hand histories and tournament summaries:
+   * PokerTracker exports: **OHH** (Open Hand History) hands plus **OTS** (Open Tournament Summary)
+     summaries, any site. The summary gives exact payouts, entries and everyone's finishing place.
+   * CoinPoker's own text hand histories (no summary: enter entries, payouts and your finish with
+     **Edit tournament info**, or leave payouts blank to estimate a typical structure).
+2. **Grade new hands.** Each hand is rebuilt as a solver spot: real stacks, blinds, antes, positions,
+   players left and payouts. The real action is followed through a tree that contains the sizes
+   actually used, and every decision of yours is scored: EV of what you did against the best action,
+   in prize money and in buy-ins. Players who folded before anyone entered the pot are folded in the
+   tree too (their other options can't change anything after they fold), which makes most spots
+   several times faster.
+3. **Leaks** groups the EV you lost by situation (unopened, facing an open, facing a shove, facing a
+   3-bet, blind vs blind...), position, stack depth, stage and mistake type (too tight / too loose /
+   wrong action). **Mistakes** lists every decision costing 1% of a buy-in or more, with the solver's
+   frequencies and EVs for your hand.
+
+Players left at each hand: exact when someone at your table busts and the summary has their
+finishing place; between busts it is interpolated by time. Without a summary it is estimated from
+the start (all entries) and your finishing place.
+
+Not graded yet: bounty / PKO tournaments, the rebuy period of rebuy tournaments (detected from
+players coming back, or set it in Edit tournament info), hands with a dead small blind, and
+stacks deeper than the "Deepest stack graded" setting (default 60bb).
+Data lives in `%LOCALAPPDATA%\ICMBrahzzer\leak finder` (override with `ICMBRAHZZER_LEAKS`).

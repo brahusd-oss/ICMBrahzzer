@@ -180,3 +180,43 @@ def test_stacks_default_to_big_blinds_and_convert(tmp_path):
     app._unit_changed()
     assert app.seat_rows[0]["stack"].get() == "12.5"
     root.destroy()
+
+
+def test_leak_finder_window_imports_grades_and_reports(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display available")
+    root.withdraw()
+    from icmbrahzzer.leaks.app import LeakApp
+    from icmbrahzzer.leaks.store import Store
+    from tests.test_leaks import CP, write_fixture
+
+    p, q = write_fixture(tmp_path)
+    f = tmp_path / "cp.txt"
+    f.write_text(CP, encoding="utf-8")
+    app = LeakApp(root, Store(tmp_path / "data"))
+    r = app.do_import([p, q, f])
+    assert r["hands"] == 4
+    assert len(app.t_tours.tv.get_children()) == 3
+    app.v_threads.set("2")
+    app.grade_all()
+    for _ in range(1200):
+        root.update()
+        if app.worker and not app.worker.is_alive() and app.b_grade.instate(["!disabled"]):
+            break
+        time.sleep(0.05)
+    assert "2 decisions graded" in app.l_summary.cget("text")
+    rows = app.t_groups.tv.get_children()
+    assert app.t_groups.tv.set(rows[0], "Group") == "Facing a shove"
+    app.t_groups.tv.selection_set(rows[0])
+    app.group_to_mistakes()
+    m = app.t_mist.tv.get_children()
+    assert len(m) == 1 and app.t_mist.tv.set(m[0], "Hand") == "AA"
+    app.t_mist.tv.selection_set(m[0])
+    app.show_detail()
+    txt = app.tx_detail.get("1.0", "end")
+    assert "← you" in txt and "Too tight" in txt
+    skipped = [app.t_skip.tv.set(i, "Reason") for i in app.t_skip.tv.get_children()]
+    assert any("Bounty" in s for s in skipped)
+    root.destroy()

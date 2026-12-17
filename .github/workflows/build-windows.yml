@@ -58,6 +58,27 @@ jobs:
             run_icmbrahzzer.py
           Compress-Archive -Path dist_folder/ICMBrahzzer -DestinationPath dist/ICMBrahzzer-windows.zip -CompressionLevel Optimal
 
+      - name: Build ICMBrahzzer-LeakFinder.exe (separate program, same engine)
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onefile --windowed `
+            --name ICMBrahzzer-LeakFinder `
+            --icon assets/icon.ico `
+            --add-data "assets;assets" `
+            --add-data "icmbrahzzer/solver/data;icmbrahzzer/solver/data" `
+            --add-binary "icmbrahzzer/solver/icmb_engine.dll;icmbrahzzer/solver" `
+            --workpath build_leak `
+            run_leakfinder.py
+          pyinstaller --noconfirm --onedir --windowed `
+            --name ICMBrahzzer-LeakFinder `
+            --icon assets/icon.ico `
+            --add-data "assets;assets" `
+            --add-data "icmbrahzzer/solver/data;icmbrahzzer/solver/data" `
+            --add-binary "icmbrahzzer/solver/icmb_engine.dll;icmbrahzzer/solver" `
+            --distpath dist_leak_folder --workpath build_leak_folder `
+            run_leakfinder.py
+          Compress-Archive -Path dist_leak_folder/ICMBrahzzer-LeakFinder -DestinationPath dist/ICMBrahzzer-LeakFinder-windows.zip -CompressionLevel Optimal
+
       - name: Upload validation report
         uses: actions/upload-artifact@v4
         with:
@@ -71,6 +92,8 @@ jobs:
           path: |
             dist/ICMBrahzzer.exe
             dist/ICMBrahzzer-windows.zip
+            dist/ICMBrahzzer-LeakFinder.exe
+            dist/ICMBrahzzer-LeakFinder-windows.zip
 
       - name: Publish "latest" download
         if: github.ref == 'refs/heads/main'
@@ -80,6 +103,7 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest dist/ICMBrahzzer-windows.zip dist/ICMBrahzzer.exe \
+            dist/ICMBrahzzer-LeakFinder-windows.zip dist/ICMBrahzzer-LeakFinder.exe \
             --title "Latest build (${GITHUB_SHA::7})" \
             --notes "Automatic Windows build of the newest code on main (commit ${GITHUB_SHA::7}). ICMBrahzzer-windows.zip: unzip and run ICMBrahzzer.exe inside the folder (opens fastest). ICMBrahzzer.exe: single file, slower to open." \
             --prerelease --target "$GITHUB_SHA"
@@ -91,4 +115,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/ICMBrahzzer-windows.zip dist/ICMBrahzzer.exe \
+            dist/ICMBrahzzer-LeakFinder-windows.zip dist/ICMBrahzzer-LeakFinder.exe \
             --title "ICMBrahzzer $GITHUB_REF_NAME" --generate-notes

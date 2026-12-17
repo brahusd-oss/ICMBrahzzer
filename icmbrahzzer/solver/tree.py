@@ -43,6 +43,9 @@ class TreeSettings:
     allin_threshold: float = 0.40  # a raise putting in this share of the stack or more becomes all-in
     max_players: int = 3          # most players allowed to flat / limp into one pot
     max_nodes: int = 400_000
+    # positions that fold before anyone enters the pot (hand review): their other options are
+    # left out of the tree, which doesn't change anything that happens after they fold
+    fold_first: list[str] = field(default_factory=list)
 
     def to_dict(self):
         return asdict(self)
@@ -225,6 +228,9 @@ class Tree:
 
     def _actions(self, s: _State, p: int):
         st, sp = self.st, self.spot
+        if st.fold_first and s.raises == 0 and s.limpers == 0 and not s.acted[p] \
+                and sp.positions[p] in st.fold_first and p != self.bb_seat:
+            return [("F", "Fold", 0.0)]
         bb = sp.bb
         to_call = s.max_bet - s.bet[p]
         behind = self.behind(s, p)
