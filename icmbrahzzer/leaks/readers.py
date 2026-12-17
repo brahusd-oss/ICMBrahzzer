@@ -133,7 +133,8 @@ def read_ohh(path) -> list[Hand]:
             sb=float(h.get("small_blind_amount") or 0), bb=float(h.get("big_blind_amount") or 0),
             ante=float(h.get("ante_amount") or ante_amt or 0), ante_type="each" if each or not ante_payers else "bb",
             button_seat=int(h.get("dealer_seat") or 0),
-            seats=[Seat(p["name"], int(p["seat"]), float(p["starting_stack"])) for p in h["players"]],
+            seats=[Seat(p["name"], int(p["seat"]), float(p["starting_stack"]), float(p.get("player_bounty") or 0))
+                   for p in h["players"]],
             hero=name[hero_id], hero_cards=hero_cards, actions=acts, sb_posted=sb_posted, bounty=bounty,
             sb_player=sb_player, bb_player=bb_player,
             busted=busted,
@@ -173,6 +174,10 @@ def read_ots(path) -> list[TourneyInfo]:
             bounty=float(o.get("bounty_value_amount") or 0) > 0 or any("bounty" in f or "knockout" in f for f in flags)
             or bool(BOUNTY_WORDS.search(name)),
             satellite=tickets or equal_top or bool(SAT_WORDS.search(name)),
+            ko_type=("mystery" if re.search(r"mystery", name, re.I) else
+                     ("pko" if float(o.get("bounty_value_amount") or 0) > 0 or BOUNTY_WORDS.search(name) else "")),
+            bounty_start=float(o.get("bounty_value_amount") or 0),
+            starting_stack=float(o.get("initial_stack") or 0),
             source="summary",
         ))
     return [x for x in out if x.tournament_id]

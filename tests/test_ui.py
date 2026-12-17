@@ -201,7 +201,7 @@ def test_leak_finder_window_imports_grades_and_reports(tmp_path):
     assert len(app.t_tours.tv.get_children()) == 3
     app.v_threads.set("2")
     app.grade_all()
-    for _ in range(1200):
+    for _ in range(4800):
         root.update()
         if app.worker and not app.worker.is_alive() and app.b_grade.instate(["!disabled"]):
             break
@@ -218,5 +218,37 @@ def test_leak_finder_window_imports_grades_and_reports(tmp_path):
     txt = app.tx_detail.get("1.0", "end")
     assert "← you" in txt and "Too tight" in txt
     skipped = [app.t_skip.tv.set(i, "Reason") for i in app.t_skip.tv.get_children()]
-    assert any("Bounty" in s for s in skipped)
+    assert any("Needs tournament info" in s for s in skipped)
+    root.destroy()
+
+
+
+def test_bounties_in_the_main_app(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display available")
+    root.withdraw()
+    from icmbrahzzer.ui.tk_app import App, KO_CHOICES
+
+    app = App(root)
+    n = len(app.seat_rows)
+    app.v_ko.set(KO_CHOICES["pko"])
+    app._ko_changed()
+    assert len(app.seat_rows) == n
+    heads = [w.cget("text") for w in app.f_seats.grid_slaves(row=0)]
+    assert "Bounty $" in heads
+    for k, r in enumerate(app.seat_rows):
+        r["bounty"].set(str(k + 1))
+    app.v_fbounty.set("2.5")
+    app.on_setup_changed()
+    assert app.t.ko == "pko" and app.t.field_bounty == 2.5
+    assert sorted(p.bounty for p in app.t.table) == [float(k + 1) for k in range(n)]
+    # survives a save / load
+    from icmbrahzzer.core.tournament import Tournament
+    t2 = Tournament.from_json(app.t.to_json())
+    assert t2.ko == "pko" and sorted(p.bounty for p in t2.table) == [float(k + 1) for k in range(n)]
+    app.v_ko.set(KO_CHOICES["none"])
+    app._ko_changed()
+    assert app.t.ko == "none" and "Bounty $" not in [w.cget("text") for w in app.f_seats.grid_slaves(row=0)]
     root.destroy()

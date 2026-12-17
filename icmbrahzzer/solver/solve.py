@@ -153,6 +153,10 @@ class PreflopSolver:
             bb = float(t.bb)
             return lambda final: np.asarray(final, dtype=float) / bb
         icm = TableICM(t.field_stacks(), t.remaining_payouts, n, trials=self.solve_settings.icm_trials)
+        if t.has_bounties:
+            from .bounty import BountyUtility
+            return BountyUtility(icm, [p.bounty for p in t.table], t.bounty_total, t.bounty_cash_share,
+                                 float(np.sum(t.field_stacks())))
         return icm
 
     def _make_engine(self):
@@ -192,8 +196,12 @@ class PreflopSolver:
             t_act[i * E.MAXP: i * E.MAXP + len(tm.active)] = tm.active
             t_ip[i * E.MAXP: i * E.MAXP + len(tm.active)] = tm.ip
             t_off[i] = off
-            for final in tm.outcomes:
-                outv.append(util(final))
+            bounty = hasattr(util, "total_bounty")
+            for oi, final in enumerate(tm.outcomes):
+                if bounty:
+                    outv.append(util(final, tm.busts[oi] if oi < len(tm.busts) else None))
+                else:
+                    outv.append(util(final))
             off += len(tm.outcomes) * n
         outv = np.ascontiguousarray(np.concatenate(outv) if outv else np.zeros(1), dtype=np.float64)
         self._arrays = (typ, player, nact, child0, children, term, t_kind, t_k, t_act, t_ip, t_off, outv)
@@ -221,7 +229,7 @@ class PreflopSolver:
             if nd.terminal < 0:
                 self.slot[nd.id] = s
                 s += len(nd.children)
-        self.pool = float(self.t.remaining_pool) if self.settings.model == "icm" else 100.0
+        self.pool = float(self.t.remaining_pool + self.t.bounty_total) if self.settings.model == "icm" else 100.0
 
     def __del__(self):
         try:

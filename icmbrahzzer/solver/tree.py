@@ -116,6 +116,8 @@ class Terminal:
     active: list[int]           # seats still in, preflop action order
     ip: list[int]               # 1 if that active player is in position postflop
     outcomes: list[list[float]]  # final stacks per outcome
+    # per outcome: {busted seat: [seats that won their last chips]} (knockout bounties)
+    busts: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -407,16 +409,16 @@ class Tree:
                 f = base[:]
                 f[w] += pot
                 outcomes.append(f)
-        else:
+        busts = [{} for _ in outcomes]
+        if kind not in (T_FOLD, T_ER) and len(live) >= 2:
             if len(live) == 2:
                 a, b = live
-                outcomes = [resolve(sp.stacks, s.dead, s.bet, [[a], [b]]),
-                            resolve(sp.stacks, s.dead, s.bet, [[b], [a]]),
-                            resolve(sp.stacks, s.dead, s.bet, [[a, b]])]
+                rankings = [[[a], [b]], [[b], [a]], [[a, b]]]
             else:
-                for perm in itertools.permutations(range(len(live))):
-                    outcomes.append(resolve(sp.stacks, s.dead, s.bet, [[live[i]] for i in perm]))
-        self.terms.append(Terminal(kind, live, ip, outcomes))
+                rankings = [[[live[i]] for i in perm] for perm in itertools.permutations(range(len(live)))]
+            outcomes = [resolve(sp.stacks, s.dead, s.bet, g) for g in rankings]
+            busts = [bust_winners(sp.stacks, s.dead, s.bet, g, f) for g, f in zip(rankings, outcomes)]
+        self.terms.append(Terminal(kind, live, ip, outcomes, busts))
         return len(self.terms) - 1
 
     # ---- navigation ----------------------------------------------------------
@@ -437,6 +439,22 @@ class Tree:
     @property
     def n_decisions(self):
         return sum(1 for x in self.nodes if x.terminal < 0)
+
+
+def bust_winners(stacks, dead, live, groups, final) -> dict:
+    """Who knocked out whom: {busted player: [players who won their last chips]}."""
+    out = {}
+    contenders = {p for g in groups for p in g}
+    for j in contenders:
+        if stacks[j] > 0 and final[j] <= 1e-9:
+            top = live[j]
+            elig = {k for k in contenders if k != j and live[k] >= top - 1e-9}
+            for g in groups:
+                win = [k for k in g if k in elig]
+                if win:
+                    out[j] = win
+                    break
+    return out
 
 
 def resolve(stacks, dead, live, groups) -> list[float]:

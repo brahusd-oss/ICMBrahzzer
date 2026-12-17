@@ -128,3 +128,18 @@ Not graded yet: bounty / PKO tournaments, the rebuy period of rebuy tournaments 
 players coming back, or set it in Edit tournament info), hands with a dead small blind, and
 stacks deeper than the "Deepest stack graded" setting (default 60bb).
 Data lives in `%LOCALAPPDATA%\ICMBrahzzer\leak finder` (override with `ICMBRAHZZER_LEAKS`).
+
+## Bounties (PKO / knockout)
+
+Set **Bounties** to *PKO (half in cash)* or *Knockout (all in cash)* in the Tournament box, then
+enter the bounty on each player's head and the average bounty in the rest of the field. The solver
+then values every pot ending as: ICM equity of the prize pool + bounty cash collected in the hand
+(busting someone pays half of their bounty in a PKO, all of it in a KO, split if the pot is split)
++ a share of the bounty money still in play, in proportion to chips. Calls against stacks you
+cover get wider, and big bounties attract action, as they should.
+
+The Leak Finder grades PKO and knockout tournaments the same way. Bounties on heads come from the
+hand history when it shows them; otherwise they are estimated from stacks (a PKO bounty grows by
+half of each bounty won, so bounty ~ start x (1 + (stack / starting stack - 1) / 2)). The starting
+bounty comes from the summary, or is estimated as half of the buy-in after a ~10% fee; check it in
+**Edit tournament info**. Mystery bounties are not graded yet.

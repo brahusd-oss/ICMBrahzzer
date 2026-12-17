@@ -53,6 +53,10 @@ def parse_num(text: str, bb: float = 0.0) -> float:
     return float(t) * mult
 
 
+KO_CHOICES = {"none": "None", "pko": "PKO (half in cash)", "ko": "Knockout (all in cash)"}
+KO_FROM_LABEL = {v: k for k, v in KO_CHOICES.items()}
+
+
 def fmt_bb(x: float) -> str:
     """Big blinds for a stack box: 25, 12.5, 7.25 (no thousands separators)."""
     return f"{round(x, 2):.2f}".rstrip("0").rstrip(".")
@@ -395,14 +399,26 @@ class App:
                                state="readonly", width=13)
         cb_ante.bind("<<ComboboxSelected>>", self.on_setup_changed)
         self._entry(lf, 5, "Ante", self.v["ante"], extra=cb_ante)
-        ttk.Label(lf, text="Preset").grid(row=6, column=0, sticky="w", pady=2)
+        ttk.Label(lf, text="Bounties").grid(row=6, column=0, sticky="w", pady=2)
+        kf = ttk.Frame(lf)
+        kf.grid(row=6, column=1, columnspan=2, sticky="ew")
+        self.v_ko = tk.StringVar(value=KO_CHOICES["none"])
+        cb_ko = ttk.Combobox(kf, textvariable=self.v_ko, values=list(KO_CHOICES.values()), state="readonly", width=20)
+        cb_ko.pack(side="left")
+        cb_ko.bind("<<ComboboxSelected>>", self._ko_changed)
+        self.l_fbounty = ttk.Label(kf, text="Field avg $")
+        self.v_fbounty = tk.StringVar(value="")
+        self.e_fbounty = ttk.Entry(kf, textvariable=self.v_fbounty, width=7)
+        self.e_fbounty.bind("<FocusOut>", self.on_setup_changed)
+        self.e_fbounty.bind("<Return>", self.on_setup_changed)
+        ttk.Label(lf, text="Preset").grid(row=7, column=0, sticky="w", pady=2)
         pr = ttk.Frame(lf)
-        pr.grid(row=6, column=1, columnspan=2, sticky="ew")
+        pr.grid(row=7, column=1, columnspan=2, sticky="ew")
         self.cb_preset = ttk.Combobox(pr, textvariable=self.v["preset"], values=PRESETS, state="readonly", width=15)
         self.cb_preset.pack(side="left", fill="x", expand=True)
         ttk.Button(pr, text="Apply", command=self.apply_preset).pack(side="left", padx=(4, 0))
         self.l_situation = ttk.Label(lf, style="Hint.TLabel", wraplength=300, justify="left")
-        self.l_situation.grid(row=7, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.l_situation.grid(row=8, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         lf = ttk.LabelFrame(col, text="Players at the table", padding=(10, 6))
         lf.grid(row=1, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
@@ -554,12 +570,15 @@ class App:
         self.seat_rows = []
         n = len(rows)
         names = position_names(n) if 2 <= n <= 9 else [""] * n
-        heads = ("Pos", "Name", "Stack (bb)" if self.in_bb else "Stack", "Chips" if self.in_bb else "bb")
+        ko = self.ko_on
+        heads = ("Pos", "Name", "Stack (bb)" if self.in_bb else "Stack", "Chips" if self.in_bb else "bb") + \
+            (("Bounty $",) if ko else ())
         for c, h in enumerate(heads):
             ttk.Label(self.f_seats, text=h, style="Hint.TLabel").grid(row=0, column=c, sticky="w", padx=(0, 4))
         for i, row in enumerate(rows):
             name, stack = row[0], row[1]
             exact = row[2] if len(row) > 2 else None
+            bounty = row[3] if len(row) > 3 else ""
             pos = names[i]
             bg, fg = self.POS_COLORS.get(pos, ("#dedede", "#000000"))
             badge = tk.Label(self.f_seats, text=pos, width=5, background=bg, foreground=fg,
@@ -572,17 +591,23 @@ class App:
             es.grid(row=i + 1, column=2, sticky="ew", pady=1, padx=(0, 4))
             lb = ttk.Label(self.f_seats, text="", style="Hint.TLabel", width=11)
             lb.grid(row=i + 1, column=3, sticky="w")
-            for e in (en, es):
+            vb = tk.StringVar(value=bounty)
+            ents = [en, es]
+            if ko:
+                eb = ttk.Entry(self.f_seats, textvariable=vb, width=7)
+                eb.grid(row=i + 1, column=4, sticky="w", pady=1)
+                ents.append(eb)
+            for e in ents:
                 e.bind("<Return>", self.on_setup_changed)
                 e.bind("<FocusOut>", self.on_setup_changed)
                 e.bind("<KeyRelease>", self._text_changed)
-            self.seat_rows.append({"pos": pos, "name": vn, "stack": vs, "bb": lb,
+            self.seat_rows.append({"pos": pos, "name": vn, "stack": vs, "bb": lb, "bounty": vb,
                                    "exact": (stack.strip(), exact) if exact is not None else None})
         self.l_order.configure(text=self._order_hint(n))
         self.v_nplayers.set(str(n))
 
     def _seat_values(self) -> list[tuple]:
-        return [(r["name"].get(), r["stack"].get()) + ((r["exact"][1],) if r["exact"] else ())
+        return [(r["name"].get(), r["stack"].get(), r["exact"][1] if r["exact"] else None, r["bounty"].get())
                 for r in self.seat_rows]
 
     def _players_count_changed(self):
@@ -604,7 +629,7 @@ class App:
             while len(new) < n - len(rows):
                 nm = f"Player {k}"
                 if nm not in used:
-                    new.append((nm, avg))
+                    new.append((nm, avg, None, self.v_fbounty.get() if self.ko_on else ""))
                     used.add(nm)
                 k += 1
             rows = new + rows
@@ -640,6 +665,28 @@ class App:
         ttk.Button(bt, text="OK", command=ok).pack(side="right")
         ttk.Button(bt, text="Cancel", command=d.destroy).pack(side="right", padx=(0, 6))
         tx.focus_set()
+
+    # ---------------------------------------------------------- knockouts
+    @property
+    def ko_on(self) -> bool:
+        return hasattr(self, "v_ko") and KO_FROM_LABEL.get(self.v_ko.get(), "none") != "none"
+
+    def _show_ko_field(self):
+        if self.ko_on:
+            self.l_fbounty.pack(side="left", padx=(8, 4))
+            self.e_fbounty.pack(side="left")
+        else:
+            self.l_fbounty.pack_forget()
+            self.e_fbounty.pack_forget()
+
+    def _ko_changed(self, _e=None):
+        rows = self._seat_values()
+        self._show_ko_field()
+        if self.ko_on:
+            default = self.v_fbounty.get()
+            rows = [r[:3] + (r[3] or default,) for r in rows]
+        self._build_seat_rows(rows)
+        self.on_setup_changed()
 
     # ---------------------------------------------------------- stack units
     @property
@@ -719,7 +766,11 @@ class App:
             n = len(t.table)
             pos = t.positions()
             order = [pos.index(name) for name in position_names(n)] if 2 <= n <= 9 else list(range(n))
-            self._build_seat_rows([(t.table[i].name, self._stack_text(t.table[i].stack), t.table[i].stack)
+            self.v_ko.set(KO_CHOICES.get(t.ko, KO_CHOICES["none"]))
+            self.v_fbounty.set(fmt_bb(t.field_bounty) if t.field_bounty else "")
+            self._show_ko_field()
+            self._build_seat_rows([(t.table[i].name, self._stack_text(t.table[i].stack), t.table[i].stack,
+                                    fmt_bb(t.table[i].bounty) if t.table[i].bounty else "")
                                    for i in order])
             self._set_text(self.tx_pay, format_payouts(t.payouts))
             field_txt = [self._stack_text(x) for x in t.field_explicit]
@@ -785,6 +836,12 @@ class App:
         if x is not None:
             t.ante = max(x, 0)
         t.ante_type = "each" if self.v_ante_type.get() == "Every player" else "bb"
+        t.ko = KO_FROM_LABEL.get(self.v_ko.get(), "none")
+        fb = self.v_fbounty.get().strip().replace("$", "")
+        try:
+            t.field_bounty = float(fb) if fb and t.ko != "none" else 0.0
+        except ValueError:
+            errs.append(f"Field avg bounty: “{fb}” isn't a number")
         t.entrants = max(t.entrants, 2)
         t.players_left = max(t.players_left, 2)
         t.prize_pool_override = None if self.v_pool_auto.get() else num("pool", "Prize pool")
@@ -804,7 +861,17 @@ class App:
             except ValueError:
                 errs.append(f"{r['pos']}: can't read the stack “{txt}”")
                 chips = 0.0
-            players.append(Player(name, chips))
+            bounty = 0.0
+            if self.ko_on:
+                bt = r["bounty"].get().strip().replace("$", "")
+                try:
+                    bounty = float(bt) if bt else 0.0
+                except ValueError:
+                    errs.append(f"{r['pos']}: can't read the bounty “{bt}”")
+                if bounty < 0:
+                    errs.append(f"{r['pos']}: a bounty can't be negative")
+                    bounty = 0.0
+            players.append(Player(name, chips, bounty))
         if not errs or players:
             t.table = players
             n = len(players)

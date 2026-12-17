@@ -64,6 +64,8 @@ def features(solver) -> dict:
         "payouts": list(pay / pool),
         "ante_bb": t.ante / t.bb if t.bb else 0.0,
         "field_bb": sorted((s / t.bb for s in t.field_stacks()[len(t.table):]), reverse=True)[:20],
+        **({"ko": t.ko, "bounties": [t.table[i].bounty / pool for i in order], "field_bounty": t.field_bounty / pool}
+           if getattr(t, "has_bounties", False) else {}),
     }
 
 

@@ -29,6 +29,8 @@ GROUPS = {
     "Situation + position": lambda d: f"{d['situation']} · {d['position']}",
     "Situation + depth": lambda d: f"{d['situation']} · {depth(d['eff_bb'])}",
     "Mistake type": lambda d: d["mistake_kind"] or "No mistake",
+    "Tournament type": lambda d: {"pko": "PKO", "ko": "Knockout"}.get(d.get("ko", ""), "")
+    or ("Satellite" if d.get("satellite") else "Regular"),
     "Site": lambda d: d["site"],
 }
 

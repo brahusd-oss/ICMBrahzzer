@@ -19,6 +19,7 @@ class Seat:
     name: str
     seat: int
     stack: float
+    bounty: float = 0.0            # $ on this player's head, when the hand history shows it
 
 
 @dataclass
@@ -80,6 +81,9 @@ class TourneyInfo:
     bounty: bool = False
     satellite: bool = False
     rebuy_minutes: float | None = None   # user override: rebuys close this many minutes after the start
+    ko_type: str = ""              # "", "pko", "ko", "mystery"
+    bounty_start: float = 0.0      # starting bounty ($)
+    starting_stack: float = 0.0    # chips everyone starts with (to estimate bounties from stacks)
     source: str = "summary"        # "summary", "user", "estimate"
 
     def to_dict(self):

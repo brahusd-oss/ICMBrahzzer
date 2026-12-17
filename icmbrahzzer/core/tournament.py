@@ -78,8 +78,29 @@ class Tournament:
     field_min: float | None = None
     field_max: float | None = None
     field_explicit: list[float] = field(default_factory=list)
+    # knockouts: "none", "pko" (progressive: half of a bounty is paid in cash, half goes on the
+    # winner's head) or "ko" (the whole bounty is paid in cash).  Table bounties are Player.bounty ($).
+    ko: str = "none"
+    field_bounty: float = 0.0     # average bounty of the players at other tables ($)
 
     # ---- derived values -------------------------------------------------
+    @property
+    def has_bounties(self) -> bool:
+        return self.ko in ("pko", "ko")
+
+    @property
+    def bounty_cash_share(self) -> float:
+        """Part of a bounty paid in cash when you bust its owner."""
+        return 0.5 if self.ko == "pko" else 1.0
+
+    @property
+    def bounty_total(self) -> float:
+        """All bounty money still in play: on the heads at this table and in the rest of the field."""
+        if not self.has_bounties:
+            return 0.0
+        rest = max(0, self.players_left - len(self.table))
+        return float(sum(p.bounty for p in self.table) + self.field_bounty * rest)
+
     @property
     def total_entries(self) -> int:
         return self.entrants + self.reentries

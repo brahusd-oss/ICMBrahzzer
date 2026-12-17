@@ -194,14 +194,26 @@ def test_folding_aces_to_a_shove_is_a_big_mistake(tmp_path):
     assert r2.status == "graded" and d2["chosen"].startswith("Call") and d2["loss_buyins"] < 0.01  # KK calls
 
 
-def test_bounty_and_rebuy_are_skipped(tmp_path):
+def test_pko_is_graded_with_bounties_and_mystery_is_skipped(tmp_path):
+    from icmbrahzzer.leaks.model import TourneyInfo
     f = tmp_path / "cp.txt"
     f.write_text(CP, encoding="utf-8")
     hs = read_coinpoker(f)
-    ctx = TourneyContext([hs[1]])
-    assert "Bounty" in grade_hand(hs[1], ctx, GradeOptions()).reason
     ctx0 = TourneyContext([hs[0]])          # no summary: needs entries / payouts
     assert "Needs tournament info" in grade_hand(hs[0], ctx0, GradeOptions()).reason
+    pko = TourneyContext([hs[1]])
+    assert pko.ko == "pko" and pko.bounty_start == pytest.approx(0.5)     # ₮1.10 -> $0.50 bounty
+    assert "Needs tournament info" in pko.problem()
+    info = TourneyInfo(site="CoinPoker", tournament_id="556", name="₮1.10 Collision 6-Max PKO", entries=60,
+                       hero_finish=40, source="user")
+    pko = TourneyContext([hs[1]], info)
+    assert pko.problem() is None and pko.prize_pool == pytest.approx(30.0)   # 60 x $0.50 to the prize pool
+    r = grade_hand(hs[1], pko, GradeOptions(threads=2))
+    assert r.status == "graded", r.reason
+    d = r.decisions[0]
+    assert d["ko"] == "pko" and "you $0.50" in d["bounties"]
+    info.ko_type = "mystery"
+    assert "Mystery" in TourneyContext([hs[1]], info).problem()
 
 
 # ------------------------------------------------------------------ store + report
@@ -221,7 +233,7 @@ def test_store_imports_grades_and_reports(tmp_path):
     g = report.groups(ds, "Situation")
     assert g[0]["group"] == "Facing a shove" and g[0]["lean"] == "Too tight"
     reasons = st.skip_reasons()
-    assert any("Bounty" in k for k in reasons) and any("Needs tournament info" in k for k in reasons)
+    assert any("Needs tournament info" in k for k in reasons)
     # importing the same files again keeps the grades
     again = st.import_files([p, q, f])
     assert again["hands"] == 0 and again["summaries"] == 0 and not st.pending()

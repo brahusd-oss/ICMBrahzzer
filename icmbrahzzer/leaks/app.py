@@ -142,7 +142,8 @@ class LeakApp:
         self.nb.add(f, text="Tournaments")
         ttk.Label(f, text="Import PokerTracker OHH hand histories with their OTS tournament summaries, or "
                           "CoinPoker's text hand histories. Tournaments without a summary need their entries "
-                          "and payouts (Edit info), otherwise they can't be graded.",
+                          "and payouts (Edit info), otherwise they can't be graded. PKO / knockout tournaments "
+                          "are graded with their bounties; check the starting bounty in Edit info.",
                   style="Hint.TLabel", wraplength=1150, justify="left").pack(anchor="w", pady=(0, 6))
         cols = ["Date", "Site", "Tournament", "Buy-in", "Entries", "Finish", "Hands", "Graded", "EV lost",
                 "Payouts", "Players left", "Status"]
@@ -308,6 +309,7 @@ class LeakApp:
             f"Players left {d['players_left']} ({q}) · {d['paid']} paid · {d['stage']}"
             + (" · satellite" if d.get("satellite") else ""),
             f"Action before you: {d['line']}",
+        ] + ([f"Bounties ({'PKO' if d.get('ko') == 'pko' else 'KO'}): {d['bounties']}"] if d.get("ko") else []) + [
             "",
             f"{'Action':<16}{'Solver plays it':>16}{'EV':>14}",
         ]
@@ -470,19 +472,26 @@ class InfoDialog(tk.Toplevel):
                   ("pool", "Prize pool (blank = entries × buy-in)", info.prize_pool or ""),
                   ("finish", f"Your finishing place ({ctx.hero})", ctx.hero_finish or ""),
                   ("rebuy", "Rebuys close after (minutes, blank = auto)",
-                   "" if info.rebuy_minutes is None else info.rebuy_minutes)]
+                   "" if info.rebuy_minutes is None else info.rebuy_minutes),
+                  ("bstart", "Starting bounty $ (bounty tournaments)", info.bounty_start or
+                   (ctx.bounty_start if ctx.ko else "")),
+                  ("sstack", "Starting stack (chips; to estimate bounties)", info.starting_stack or
+                   (int(ctx.start_stack) if ctx.ko and ctx.start_stack else ""))]
         for r, (k, lab, val) in enumerate(fields, start=1):
             ttk.Label(f, text=lab).grid(row=r, column=0, sticky="w", pady=2)
             self.v[k] = tk.StringVar(value=str(val))
             ttk.Entry(f, textvariable=self.v[k], width=14).grid(row=r, column=1, sticky="w", pady=2, padx=(8, 0))
         r = len(fields) + 1
         self.v_sat = tk.BooleanVar(value=ctx.satellite)
-        self.v_bounty = tk.BooleanVar(value=ctx.bounty)
         self.v_rebuy = tk.BooleanVar(value=ctx.rebuy)
+        self.KO = {"": "No bounties", "pko": "PKO (half in cash)", "ko": "Knockout (all in cash)",
+                   "mystery": "Mystery bounty (not graded)"}
+        self.v_ko = tk.StringVar(value=self.KO.get(ctx.ko, self.KO[""]))
         cf = ttk.Frame(f)
         cf.grid(row=r, column=0, columnspan=3, sticky="w", pady=(6, 2))
-        ttk.Checkbutton(cf, text="Satellite", variable=self.v_sat).pack(side="left")
-        ttk.Checkbutton(cf, text="Bounty / PKO (not graded yet)", variable=self.v_bounty).pack(side="left", padx=12)
+        ttk.Combobox(cf, textvariable=self.v_ko, values=list(self.KO.values()), state="readonly",
+                     width=24).pack(side="left")
+        ttk.Checkbutton(cf, text="Satellite", variable=self.v_sat).pack(side="left", padx=12)
         ttk.Checkbutton(cf, text="Rebuy tournament", variable=self.v_rebuy).pack(side="left")
         ttk.Label(f, text="Payouts (paste the lobby list: “1: 30.01”, “1. 30”, or one amount per line). "
                           "Blank = estimate a typical structure from entries and prize pool.",
@@ -504,6 +513,7 @@ class InfoDialog(tk.Toplevel):
         try:
             entries, buyin, fee = num("entries", int), num("buyin"), num("fee")
             pool, finish, rebuy = num("pool"), num("finish", int), num("rebuy")
+            bstart, sstack = num("bstart"), num("sstack")
         except ValueError:
             messagebox.showwarning(APP, "Check the numbers.", parent=self)
             return
@@ -524,7 +534,11 @@ class InfoDialog(tk.Toplevel):
         if finish:
             i.hero_finish = finish
         i.rebuy_minutes = rebuy
-        i.satellite, i.bounty, i.rebuy = self.v_sat.get(), self.v_bounty.get(), self.v_rebuy.get()
+        ko = {v: k for k, v in self.KO.items()}[self.v_ko.get()]
+        i.satellite, i.rebuy = self.v_sat.get(), self.v_rebuy.get()
+        i.bounty, i.ko_type = bool(ko), ko
+        i.bounty_start = bstart or 0.0
+        i.starting_stack = sstack or 0.0
         if i.source != "summary":
             i.source = "user"
         self.app.store.set_info(self.key, i)

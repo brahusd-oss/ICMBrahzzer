@@ -57,6 +57,8 @@ class Decision:
     loss_buyins: float       # ev_loss / buy-in cost
     mistake_kind: str        # "", "Too tight", "Too loose", "Wrong action"
     node_path: list = field(default_factory=list)
+    ko: str = ""             # "", "pko", "ko"
+    bounties: str = ""       # e.g. "you $0.75 · CO $0.50 (estimated)"
 
     def to_dict(self):
         return asdict(self)
@@ -95,7 +97,8 @@ def build_tournament(h: Hand, ctx: TourneyContext, left: int) -> Tournament:
     order = action_order(h)
     stack = {s.name: s.stack for s in h.seats}
     n = len(order)
-    table = [Player(nm, float(stack[nm])) for nm in order]
+    ko = ctx.ko if ctx.ko in ("pko", "ko") else ""
+    table = [Player(nm, float(stack[nm]), ctx.bounty_of(h, nm) if ko else 0.0) for nm in order]
     avg = sum(p.stack for p in table) / n
     pay = list(ctx.payouts)
     t = Tournament(
@@ -106,6 +109,9 @@ def build_tournament(h: Hand, ctx: TourneyContext, left: int) -> Tournament:
     )
     t.starting_stack = avg
     t.total_chips_override = avg * left if left > n else None
+    if ko:
+        t.ko = ko
+        t.field_bounty = sum(p.bounty for p in table) / n      # rest of the field: like this table
     return t
 
 
@@ -114,6 +120,12 @@ MAX_MULTIWAY = 1500      # 4- and 5-way pots in a tree before it gets trimmed (t
 
 def multiway_pots(solver) -> int:
     return sum(1 for tm in solver.tree.terms if len(tm.active) >= 4)
+
+
+def _bounty_text(t: Tournament, pos_of: dict, hero: str, ctx: TourneyContext) -> str:
+    parts = [("you" if p.name == hero else pos_of.get(p.name, p.name)) + f" ${p.bounty:,.2f}" for p in t.table]
+    est = "" if getattr(ctx, "seen_bounties", False) else " (estimated from stacks)"
+    return " · ".join(parts) + est
 
 
 def score(kinds: list[str], freq, ev, ci: int) -> tuple[float, int, str]:
@@ -392,6 +404,7 @@ def grade_hand(h: Hand, ctx: TourneyContext, opt: GradeOptions, stop=None) -> Ha
             options=[(nd.actions[i], round(float(fr[i]), 4), round(float(ev[i]), 6) if ok[i] else None)
                      for i in range(len(nd.actions))],
             chosen_freq=round(float(fr[ci]), 4), ev_loss=round(loss, 6), loss_buyins=round(loss / cost, 6),
-            mistake_kind=kind, node_path=solver.node_path(nid),
+            mistake_kind=kind, node_path=solver.node_path(nid), ko=t.ko if t.has_bounties else "",
+            bounties=_bounty_text(t, pos_of, hero, ctx) if t.has_bounties else "",
         ))
     return R("graded", "", [d.to_dict() for d in decisions])
