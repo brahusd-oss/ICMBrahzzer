@@ -54,12 +54,14 @@ class TrainingDialog(tk.Toplevel):
         ttk.Label(pf, text=" to ").pack(side="left")
         ttk.Spinbox(pf, from_=3, to=9, width=3, textvariable=self.v_max, state="readonly").pack(side="left")
         ttk.Label(f, text="Tournament type").grid(row=6, column=0, sticky="w", pady=(6, 0))
-        self.v_sat = tk.BooleanVar(value=False)
+        self.v_mode = tk.StringVar(value="regular")
         satf = ttk.Frame(f)
         satf.grid(row=6, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
-        ttk.Checkbutton(satf, text="Satellites", variable=self.v_sat, command=self._show_stages).pack(side="left")
-        self.l_sat = ttk.Label(satf, text="", style="Hint.TLabel")
-        self.l_sat.pack(side="left", padx=(8, 0))
+        for val, lab in (("regular", "Regular ICM"), ("satellite", "Satellites"), ("pko", "PKO (bounties)")):
+            ttk.Radiobutton(satf, text=lab, value=val, variable=self.v_mode,
+                            command=self._show_stages).pack(side="left", padx=(0, 10))
+        self.l_sat = ttk.Label(f, text="", style="Hint.TLabel", wraplength=460, justify="left")
+        self.l_sat.grid(row=8, column=1, columnspan=3, sticky="w", padx=6)
         ttk.Label(f, text="Stages").grid(row=7, column=0, sticky="nw", pady=(6, 0))
         self.stage_frames = {}
         self.v_stages, self.v_sat_stages = {}, {}
@@ -101,11 +103,16 @@ class TrainingDialog(tk.Toplevel):
         self.after(200, self._poll)
 
     def _show_stages(self):
-        sat = self.v_sat.get()
+        mode = self.v_mode.get()
+        sat = mode == "satellite"
         self.stage_frames[not sat].grid_forget()
         self.stage_frames[sat].grid(row=7, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
-        self.l_sat.configure(text="On: only satellites (every seat worth the same, leftover cash to the next "
-                                  "place out)." if sat else "Off: only regular ICM tournaments (paid ladders).")
+        self.l_sat.configure(text={
+            "regular": "Only regular ICM tournaments (paid ladders), no bounties.",
+            "satellite": "Only satellites: every seat worth the same, leftover cash to the next place out.",
+            "pko": "Only progressive knockouts: a paid ladder plus a bounty on every head (busting someone "
+                   "pays half of it in cash, half goes on your head).",
+        }[mode])
 
     def _browse(self):
         d = filedialog.askdirectory(parent=self, initialdir=self.v_dir.get())
@@ -141,13 +148,14 @@ class TrainingDialog(tk.Toplevel):
             return
         if lo > hi:
             lo, hi = hi, lo
-        sat = self.v_sat.get()
+        mode = self.v_mode.get()
+        sat = mode == "satellite"
         stages = [k for k, v in (self.v_sat_stages if sat else self.v_stages).items() if v.get()]
         if not stages:
             messagebox.showwarning("Training data", "Tick at least one stage.", parent=self)
             return
         self.gen = Generator(Path(self.v_dir.get()), self.v_acc.get(), threads, lo, hi, stages=stages,
-                             satellite=sat)
+                             satellite=sat, pko=mode == "pko")
         self.t0 = time.perf_counter()
         self.b_start.configure(state="disabled")
         self.b_stop.configure(state="normal")

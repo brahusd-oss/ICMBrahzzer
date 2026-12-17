@@ -57,8 +57,11 @@ class KeepAwake:
 class Generator:
     def __init__(self, folder: Path, accuracy: str = "Normal", threads: int = 0, min_players: int = 3,
                  max_players: int = 9, seed: int | None = None, max_nodes: int = 120_000,
-                 stages: list[str] | None = None, satellite: bool = False):
+                 stages: list[str] | None = None, satellite: bool = False, pko: bool = False):
+        if satellite and pko:
+            raise ValueError("satellite and PKO spots are separate runs")
         self.satellite = satellite
+        self.pko = pko
         self.stages = list(stages or (DEFAULT_SAT_STAGES if satellite else DEFAULT_STAGES))
         self.folder = Path(folder)
         self.accuracy = accuracy
@@ -79,7 +82,8 @@ class Generator:
 
     def one(self):
         """Solve one random spot.  Returns (path or None, description)."""
-        t, preset, info = random_spot(self.rng, self.min_players, self.max_players, self.stages, self.satellite)
+        t, preset, info = random_spot(self.rng, self.min_players, self.max_players, self.stages, self.satellite,
+                                     self.pko)
         st = preset_settings(preset)
         st.max_nodes = self.max_nodes
         ss = SolveSettings(**{**ACCURACY[self.accuracy], "threads": self.threads, "min_seconds": 0.0,
@@ -91,7 +95,8 @@ class Generator:
             desc = (f"Satellite ({SAT_STAGES[info['stage']][0].lower()}), {len(t.table)}-handed, "
                     f"{info['players_left']} left / {info['seats']} seats{extra}, avg {info['avg_bb']:.0f}bb, {preset}")
         else:
-            desc = (f"{STAGES[info['stage']][0]}, {len(t.table)}-handed, {info['players_left']} left / "
+            desc = ("PKO " if self.pko else "") + (
+                    f"{STAGES[info['stage']][0]}, {len(t.table)}-handed, {info['players_left']} left / "
                     f"{info['paid']} paid, avg {info['avg_bb']:.0f}bb, {preset}")
         try:
             s.build()
@@ -125,11 +130,12 @@ def main(argv=None):
     ap.add_argument("--max-players", type=int, default=9)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--satellite", action="store_true", help="satellite spots only (otherwise regular ICM only)")
+    ap.add_argument("--pko", action="store_true", help="PKO (bounty) spots only")
     ap.add_argument("--stages", default="", help="comma list of: " + ", ".join(STAGES) + " (regular) or "
                     + ", ".join(SAT_STAGES) + " (satellite); default all except sit_and_go")
     a = ap.parse_args(argv)
     g = Generator(Path(a.out), a.accuracy, a.threads, a.min_players, a.max_players, a.seed,
-                  stages=[x.strip() for x in a.stages.split(',') if x.strip()] or None, satellite=a.satellite)
+                  stages=[x.strip() for x in a.stages.split(',') if x.strip()] or None, satellite=a.satellite, pko=a.pko)
     print(f"Writing to {g.folder}. Ctrl+C to stop.")
     try:
         g.run(a.spots, lambda n, p, d: print(f"[{n}] {d}", flush=True))

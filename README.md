@@ -88,7 +88,13 @@ near the bubble, bubble, last table and single-table satellites. Payouts follow 
 sites and casinos pay satellites: seats = floor(prize pool / seat value), every seat
 worth the same, and any leftover paid in cash to the next player out; seat values of
 5–50× the buy-in (typical 8–12×), 1–300 seats, and some guaranteed-seat overlays
-(no leftover). Satellite files are marked `"satellite": true`
+(no leftover). Satellite files are marked `"satellite": true`.
+
+**PKO (bounties)** is the third switch (again never mixed with the others): the regular stages and
+payout ladders, plus a bounty on every head. The starting bounty is usually as big as the prize-pool
+part of a buy-in (50/50 split; sometimes 60/40 or 40/60), and each player's bounty follows their
+stack: start x (1 + (stack / starting stack - 1) / 2), with some random spread. PKO files carry
+`ko`, `bounties_share` and `field_bounty_share` (bounty $ per prize-pool $)
 and writes one compressed file per spot to
 `%LOCALAPPDATA%\ICMBrahzzer\training data` (changeable). Each file holds the
 spot's features and, for every decision node within 8 actions that the player to
@@ -97,7 +103,7 @@ for all 169 hands. It keeps Windows from sleeping while it runs and stops after
 the current spot when you press Stop. Typical cost at Normal: 10s–3 min per spot,
 0.2–5 MB each.
 
-From source: `python -m icmbrahzzer.training.generate --out FOLDER [--spots N] [--accuracy Fast|Normal|Precise] [--threads N] [--satellite] [--stages near_bubble,bubble,in_the_money,near_ft_bubble,ft_bubble,final_table,sit_and_go]`.
+From source: `python -m icmbrahzzer.training.generate --out FOLDER [--spots N] [--accuracy Fast|Normal|Precise] [--threads N] [--satellite | --pko] [--stages near_bubble,bubble,in_the_money,near_ft_bubble,ft_bubble,final_table,sit_and_go]`.
 
 ## Leak Finder (separate program)
 

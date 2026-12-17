@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 
 from icmbrahzzer.solver.solve import PreflopSolver, SolveSettings
@@ -112,3 +113,27 @@ def test_generator_writes_readable_spots(tmp_path):
     nd = m["nodes"][0]
     assert nd["path"] == [] and nd["strategy"].shape == (len(nd["actions"]), 169)
     assert np.allclose(nd["strategy"].sum(axis=0), 1, atol=0.01)
+
+
+
+def test_pko_spots_have_bounties_and_stay_separate(tmp_path):
+    from icmbrahzzer.training.spots import pko_bounty
+    rng = np.random.default_rng(11)
+    for _ in range(120):
+        t, preset, info = random_spot(rng, pko=True)
+        assert info["pko"] and not info["satellite"] and t.ko == "pko"
+        b0 = info["bounty_start"]
+        assert all(p.bounty >= b0 - 1e-9 for p in t.table)
+        assert (t.field_bounty > 0) == (t.players_left > len(t.table))
+        assert PreflopSolver(t, preset_settings(preset), SolveSettings()).validate() == []
+    for _ in range(60):
+        t, _, info = random_spot(rng)
+        assert t.ko == "none" and not info["pko"]
+    assert pko_bounty(10, 1000, 1000) == 10 and pko_bounty(10, 3000, 1000) == 20 and pko_bounty(10, 100, 1000) == 10
+    with pytest.raises(ValueError):
+        random_spot(rng, satellite=True, pko=True)
+    g = Generator(tmp_path, accuracy="Fast", threads=2, min_players=3, max_players=4, seed=5, pko=True)
+    g.run(spots=1)
+    m = dataset.read(sorted(tmp_path.glob("spot_*.npz"))[0])
+    assert m["spot"]["ko"] == "pko" and len(m["spot"]["bounties_share"]) == m["spot"]["players"]
+    assert m["extra"]["pko"]

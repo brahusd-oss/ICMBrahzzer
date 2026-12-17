@@ -177,11 +177,21 @@ def _satellite(rng, stage: str, lo: int, hi: int):
     return entrants, payouts, tmax, left, min(n, left)
 
 
+def pko_bounty(b0: float, stack: float, start: float) -> float:
+    """Typical bounty for a stack in a PKO: busting a player with a stack like yours adds half of
+    their bounty to yours, so bounty ~ start x (1 + (stack / starting stack - 1) / 2), never below start."""
+    return b0 * max(1.0, 0.5 + 0.5 * stack / start) if start > 0 else b0
+
+
 def random_spot(rng: np.random.Generator, min_players: int = 3, max_players: int = 9,
-                stages: list[str] | None = None, satellite: bool = False) -> tuple[Tournament, str, dict]:
+                stages: list[str] | None = None, satellite: bool = False,
+                pko: bool = False) -> tuple[Tournament, str, dict]:
     """A random spot: (tournament, tree preset name, description).
 
-    satellite=False draws only regular ICM spots, satellite=True only satellite spots."""
+    satellite=False draws only regular ICM spots, satellite=True only satellite spots,
+    pko=True only progressive knockout spots (regular payout ladder plus bounties)."""
+    if satellite and pko:
+        raise ValueError("satellite and PKO spots are separate runs")
     lo = max(3, min(min_players, 9))
     hi = max(lo, min(max_players, 9))
     table = SAT_STAGES if satellite else STAGES
@@ -223,7 +233,18 @@ def random_spot(rng: np.random.Generator, min_players: int = 3, max_players: int
         t.total_chips_override = float(sum(stacks) * bb + sum(t.field_explicit))
     paid = len([p for p in payouts if p > 0])
     info = {"stage": stage, "kind": stage, "avg_bb": avg_bb, "ante": ante, "satellite": satellite,
-            "table_max": tmax, "paid": paid, "players_left": left}
+            "pko": pko, "table_max": tmax, "paid": paid, "players_left": left}
+    if pko:
+        per_entry = sum(payouts) / entrants                        # prize-pool part of one buy-in
+        b0 = per_entry * float(rng.choice([1.0, 2 / 3, 1.5], p=[0.7, 0.2, 0.1]))   # 50/50, 60/40, 40/60
+        start = avg_bb * bb * left / entrants                      # starting stack at these blinds
+        for p in t.table:
+            p.bounty = round(pko_bounty(b0, p.stack, start) * float(np.exp(rng.normal(0, 0.25))), 4)
+            p.bounty = max(p.bounty, b0)
+        t.ko = "pko"
+        rest = t.field_explicit if left > n else []
+        t.field_bounty = float(np.mean([pko_bounty(b0, s, start) for s in rest])) if rest else 0.0
+        info.update(bounty_start=b0, start_stack_bb=start / bb)
     if satellite:
         info["seats"] = sum(1 for p in payouts if abs(p - payouts[0]) < 1e-9)
         info["leftover_share"] = (payouts[-1] / payouts[0]) if info["seats"] < len(payouts) else 0.0

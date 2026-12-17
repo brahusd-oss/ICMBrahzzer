@@ -31,6 +31,10 @@ def spot_features(t, preset: str, tree: dict) -> dict:
         "payouts_share": list(pay / pay.sum()) if pay.sum() > 0 else [],
         "ante_bb": t.ante / t.bb, "ante_type": t.ante_type,
         "preset": preset, "tree": tree,
+        **({"ko": t.ko,
+            "bounties_share": [t.table[i].bounty / pay.sum() for i in order],      # $ per prize-pool $
+            "field_bounty_share": t.field_bounty / pay.sum()}
+           if getattr(t, "has_bounties", False) and pay.sum() > 0 else {}),
     }
 
 

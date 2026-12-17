@@ -120,7 +120,7 @@ def test_training_dialog_runs_a_spot(tmp_path):
         time.sleep(0.05)
     assert dataset.stats(tmp_path)[0] == 1, d.log.get(0, "end")
     assert "1 spots saved" in d.l_status.cget("text")
-    d.v_sat.set(True)
+    d.v_mode.set("satellite")
     d._show_stages()
     d.v_spots.set("1")
     d.start()
@@ -131,6 +131,17 @@ def test_training_dialog_runs_a_spot(tmp_path):
         time.sleep(0.05)
     assert dataset.stats(tmp_path)[0] == 2, d.log.get(0, "end")
     assert "Satellite" in d.log.get(0)
+    d.v_mode.set("pko")
+    d._show_stages()
+    d.v_spots.set("1")
+    d.start()
+    for _ in range(2400):
+        root.update()
+        if d.gen is None:
+            break
+        time.sleep(0.05)
+    assert dataset.stats(tmp_path)[0] == 3, d.log.get(0, "end")
+    assert d.log.get(0).split(" ", 1)[1].startswith("PKO ")
     root.destroy()
 
 
