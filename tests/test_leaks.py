@@ -222,6 +222,9 @@ def test_store_imports_grades_and_reports(tmp_path):
     assert g[0]["group"] == "Facing a shove" and g[0]["lean"] == "Too tight"
     reasons = st.skip_reasons()
     assert any("Bounty" in k for k in reasons) and any("Needs tournament info" in k for k in reasons)
+    # importing the same files again keeps the grades
+    again = st.import_files([p, q, f])
+    assert again["hands"] == 0 and again["summaries"] == 0 and not st.pending()
     # results survive a restart
     st2 = Store(tmp_path / "data")
     assert len(st2.decisions()) == 2 and not st2.pending()

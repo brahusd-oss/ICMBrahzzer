@@ -76,7 +76,9 @@ class Store:
     # ---------------------------------------------------------------- import
     def import_files(self, paths) -> dict:
         added_h, added_t, errors = 0, 0, []
-        touched = set()
+        touched = set()          # tournaments with new hands or changed info
+        seen = set()
+        changed_info = set()     # tournaments whose summary changed: their hands get graded again
         for path in paths:
             try:
                 hands, infos = read_any(path)
@@ -86,6 +88,7 @@ class Store:
             with self.lock:
                 for h in hands:
                     k = tkey(h.site, h.tournament_id)
+                    seen.add(k)
                     cur = self.hands.setdefault(k, [])
                     have = {x.hand_id for x in cur}
                     if h.hand_id not in have:
@@ -94,23 +97,28 @@ class Store:
                         touched.add(k)
                 for i in infos:
                     k = tkey(i.site, i.tournament_id)
+                    seen.add(k)
                     old = self.info.get(k)
-                    if old and old.source == "user":
+                    if old is not None:
                         i.rebuy_minutes = old.rebuy_minutes
+                        if old.to_dict() == i.to_dict():
+                            continue                 # the same summary again: keep the grades
                     self.info[k] = i
                     added_t += 1
                     touched.add(k)
+                    changed_info.add(k)
         with self.lock:
             for k in touched:
                 if k in self.hands:
                     self.hands[k].sort(key=lambda h: h.time)
                     self._save_hands(k)
-                # tournament info changed: grade again
+            for k in changed_info:
+                # tournament info changed: grade its hands again
                 for hk in [h.key for h in self.hands.get(k, [])]:
                     self.results.pop(hk, None)
             self.save_info()
             self.save_results()
-        return {"hands": added_h, "summaries": added_t, "errors": errors, "tournaments": sorted(touched)}
+        return {"hands": added_h, "summaries": added_t, "errors": errors, "tournaments": sorted(seen)}
 
     def set_info(self, key: str, info: TourneyInfo):
         with self.lock:

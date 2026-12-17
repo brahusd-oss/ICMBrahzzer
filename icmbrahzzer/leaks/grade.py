@@ -109,12 +109,20 @@ def build_tournament(h: Hand, ctx: TourneyContext, left: int) -> Tournament:
     return t
 
 
+MAX_MULTIWAY = 1500      # 4- and 5-way pots in a tree before it gets trimmed (they're slow to evaluate)
+
+
+def multiway_pots(solver) -> int:
+    return sum(1 for tm in solver.tree.terms if len(tm.active) >= 4)
+
+
 def _bb_mult(x: float, nd=2) -> float:
     return round(x, nd)
 
 
-def tree_for(h: Hand, t: Tournament, until: int) -> TreeSettings:
-    """Tree settings that contain the real line: the actual sizes plus the usual alternatives."""
+def tree_for(h: Hand, t: Tournament, until: int, minimal: bool = False) -> TreeSettings:
+    """Tree settings that contain the real line: the actual sizes plus the usual alternatives
+    (minimal: only the sizes actually used, plus all-in, at most 3 players per pot)."""
     order = [p.name for p in t.table]
     pos = dict(zip(order, position_names(len(order))))
     bb = h.bb
@@ -122,6 +130,9 @@ def tree_for(h: Hand, t: Tournament, until: int) -> TreeSettings:
     deep = (eff[1] if len(eff) > 1 else eff[0]) / bb
     st = preset_settings("Standard (open, 3-bet, shove)" if deep < 40 else "Deep (open, 3-bet, 4-bet)")
     st.max_nodes = 600_000
+    if minimal:
+        st.open_sizes, st.sb_open_sizes, st.iso_sizes = [], [], []
+        st.threebet_ip, st.threebet_oop, st.fourbet, st.limp_raise = [], [], [], []
     max_bet, raises, limpers, callers = bb, 0, 0, 0
     limped: set[str] = set()
     vol: set[str] = set()
@@ -169,7 +180,8 @@ def tree_for(h: Hand, t: Tournament, until: int) -> TreeSettings:
         base = st.sb_open_sizes if p == "SB" else st.open_sizes
         st.position_opens[p] = sorted(set(base + sizes))
     st.max_raises = max(st.max_raises, min(raises + 1, 4))
-    st.max_players = int(min(5, max(3, len(vol) + 1)))
+    hero_in = h.hero in vol
+    st.max_players = 3 if minimal else int(min(5, max(3, len(vol) + (0 if hero_in else 1))))
     if any(a.kind in ("C",) and a.to <= bb + 1e-6 for a in h.actions[:until]):
         st.allow_cold_call = True
     return st
@@ -308,6 +320,15 @@ def grade_hand(h: Hand, ctx: TourneyContext, opt: GradeOptions, stop=None) -> Ha
             return R("skipped", f"Spot too big for the tree: {exc}")
     except ValueError as exc:
         return R("skipped", str(exc).splitlines()[0])
+    if multiway_pots(solver) > MAX_MULTIWAY:
+        st = tree_for(h, t, last + 1, minimal=True)
+        solver = PreflopSolver(t, st, ss)
+        try:
+            solver.build()
+        except (TreeTooBig, ValueError) as exc:
+            return R("skipped", f"Spot too big for the tree: {exc}")
+        if multiway_pots(solver) > MAX_MULTIWAY:
+            return R("skipped", "Too many multiway pots to solve quickly (limped / multiway spot)")
     path, err = follow(solver, h, last)
     if err:
         return R("failed", f"Couldn't follow the action: {err}")
