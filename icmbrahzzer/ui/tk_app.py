@@ -53,6 +53,16 @@ def parse_num(text: str, bb: float = 0.0) -> float:
     return float(t) * mult
 
 
+def fmt_bb(x: float) -> str:
+    """Big blinds for a stack box: 25, 12.5, 7.25 (no thousands separators)."""
+    return f"{round(x, 2):.2f}".rstrip("0").rstrip(".")
+
+
+def has_unit(text: str) -> bool:
+    t = text.strip().lower()
+    return t.endswith(("bb", "k", "m"))
+
+
 def fmt_num(x: float) -> str:
     return f"{x:,.0f}" if abs(x - round(x)) < 1e-9 else f"{x:,.2f}"
 
@@ -366,6 +376,7 @@ class App:
         V = tk.StringVar
         self.v = {k: V() for k in ("entrants", "left", "pool", "sb", "bb", "ante", "button", "preset",
                                     "table_size", "reentries", "start", "chips", "buyin", "fmode", "fmin", "fmax")}
+        self._exact = {}
         self.v_pool_auto = tk.BooleanVar(value=True)
         self.v_chips_auto = tk.BooleanVar(value=True)
 
@@ -403,6 +414,12 @@ class App:
         ttk.Spinbox(top, from_=2, to=9, width=3, textvariable=self.v_nplayers, state="readonly",
                     command=self._players_count_changed).pack(side="left", padx=(6, 10))
         ttk.Button(top, text="Paste a list...", command=self.paste_stacks_dialog).pack(side="left")
+        ttk.Label(top, text="Stacks in").pack(side="left", padx=(12, 4))
+        self.v_unit = tk.StringVar(value="Big blinds")
+        self._unit = "Big blinds"
+        cb_unit = ttk.Combobox(top, textvariable=self.v_unit, values=["Big blinds", "Chips"], state="readonly", width=10)
+        cb_unit.pack(side="left")
+        cb_unit.bind("<<ComboboxSelected>>", self._unit_changed)
         self.l_order = ttk.Label(lf, style="Hint.TLabel", wraplength=300, justify="left")
         self.l_order.grid(row=1, column=0, sticky="w", pady=(4, 4))
         self.f_seats = ttk.Frame(lf)
@@ -410,8 +427,8 @@ class App:
         self.f_seats.columnconfigure(1, weight=1)
         self.f_seats.columnconfigure(2, weight=1)
         self.seat_rows: list[dict] = []
-        ttk.Label(lf, text="Stacks: 1250000, 1.25m, 850k or 25bb.",
-                  style="Hint.TLabel", wraplength=300).grid(row=3, column=0, sticky="w", pady=(4, 0))
+        self.l_stack_hint = ttk.Label(lf, text="", style="Hint.TLabel", wraplength=300)
+        self.l_stack_hint.grid(row=3, column=0, sticky="w", pady=(4, 0))
 
         lf = ttk.LabelFrame(col, text="Payouts", padding=(10, 6))
         lf.grid(row=2, column=0, sticky="ew", padx=(0, 6), pady=(0, 8))
@@ -433,6 +450,7 @@ class App:
         self.e_chips = self._entry(lf, 2, "Total chips", self.v["chips"],
                                    extra=ttk.Checkbutton(lf, text="Auto", variable=self.v_chips_auto,
                                                          command=self.on_setup_changed))
+        self.l_total = lf.grid_slaves(row=2, column=0)[0]
         self._entry(lf, 3, "Buy-in $ (to pool)", self.v["buyin"])
 
         lf = ttk.LabelFrame(col, text="Rest of the field (players not at this table)", padding=(10, 6))
@@ -527,16 +545,21 @@ class App:
             return "In the order they act: the button acts first 3-handed, then SB, then BB."
         return f"In the order they act: {position_names(n)[0]} (first to act) at the top, BB last."
 
-    def _build_seat_rows(self, rows: list[tuple[str, str]]):
-        """rows: (name, stack text) in action order."""
+    def _build_seat_rows(self, rows):
+        """rows: (name, stack text) or (name, stack text, exact chips) in action order.  The exact chips
+        are used while the box still shows the text it was written with, so converting chips to big
+        blinds and back never loses anything."""
         for w in self.f_seats.winfo_children():
             w.destroy()
         self.seat_rows = []
         n = len(rows)
         names = position_names(n) if 2 <= n <= 9 else [""] * n
-        for c, h in enumerate(("Pos", "Name", "Stack", "")):
+        heads = ("Pos", "Name", "Stack (bb)" if self.in_bb else "Stack", "Chips" if self.in_bb else "bb")
+        for c, h in enumerate(heads):
             ttk.Label(self.f_seats, text=h, style="Hint.TLabel").grid(row=0, column=c, sticky="w", padx=(0, 4))
-        for i, (name, stack) in enumerate(rows):
+        for i, row in enumerate(rows):
+            name, stack = row[0], row[1]
+            exact = row[2] if len(row) > 2 else None
             pos = names[i]
             bg, fg = self.POS_COLORS.get(pos, ("#dedede", "#000000"))
             badge = tk.Label(self.f_seats, text=pos, width=5, background=bg, foreground=fg,
@@ -547,18 +570,20 @@ class App:
             en.grid(row=i + 1, column=1, sticky="ew", pady=1, padx=(0, 4))
             es = ttk.Entry(self.f_seats, textvariable=vs, width=11)
             es.grid(row=i + 1, column=2, sticky="ew", pady=1, padx=(0, 4))
-            lb = ttk.Label(self.f_seats, text="", style="Hint.TLabel", width=8)
+            lb = ttk.Label(self.f_seats, text="", style="Hint.TLabel", width=11)
             lb.grid(row=i + 1, column=3, sticky="w")
             for e in (en, es):
                 e.bind("<Return>", self.on_setup_changed)
                 e.bind("<FocusOut>", self.on_setup_changed)
                 e.bind("<KeyRelease>", self._text_changed)
-            self.seat_rows.append({"pos": pos, "name": vn, "stack": vs, "bb": lb})
+            self.seat_rows.append({"pos": pos, "name": vn, "stack": vs, "bb": lb,
+                                   "exact": (stack.strip(), exact) if exact is not None else None})
         self.l_order.configure(text=self._order_hint(n))
         self.v_nplayers.set(str(n))
 
-    def _seat_values(self) -> list[tuple[str, str]]:
-        return [(r["name"].get(), r["stack"].get()) for r in self.seat_rows]
+    def _seat_values(self) -> list[tuple]:
+        return [(r["name"].get(), r["stack"].get()) + ((r["exact"][1],) if r["exact"] else ())
+                for r in self.seat_rows]
 
     def _players_count_changed(self):
         try:
@@ -572,8 +597,8 @@ class App:
             rows = rows[len(rows) - n:]  # the early positions leave first; BU, SB, BB stay
         else:
             stacks = [p.stack for p in self.t.table] or [self.t.starting_stack]
-            avg = fmt_num(sum(stacks) / len(stacks)).replace(",", "")
-            used = {nm for nm, _ in rows}
+            avg = self._stack_text(sum(stacks) / len(stacks))
+            used = {r[0] for r in rows}
             new = []
             k = 1
             while len(new) < n - len(rows):
@@ -593,8 +618,9 @@ class App:
         fr = ttk.Frame(d, padding=12)
         fr.pack(fill="both", expand=True)
         ttk.Label(fr, text="One player per line, first to act at the top. A position, a name or both are optional:\n"
-                           "  BU: 8bb\n  SB Hero 1.25m\n  2200000\n"
-                           "If every line starts with a position (UTG, HJ, CO, BU, SB, BB...) the order is fixed for you.",
+                           + ("  BU: 8.5\n  SB Hero 1.25m\n  22\n(plain numbers are big blinds; k or m means chips)\n"
+                              if self.in_bb else "  BU: 8bb\n  SB Hero 1.25m\n  2200000\n")
+                           + "If every line starts with a position (UTG, HJ, CO, BU, SB, BB...) the order is fixed for you.",
                   justify="left").pack(anchor="w")
         tx = tk.Text(d, height=10, width=40, relief="solid", borderwidth=1)
         tx.pack(fill="both", expand=True, padx=12)
@@ -615,6 +641,56 @@ class App:
         ttk.Button(bt, text="Cancel", command=d.destroy).pack(side="right", padx=(0, 6))
         tx.focus_set()
 
+    # ---------------------------------------------------------- stack units
+    @property
+    def in_bb(self) -> bool:
+        return self._unit == "Big blinds" and self.t.bb > 0
+
+    def _stack_text(self, chips: float) -> str:
+        """A stack for a stack box, in the unit the boxes are in."""
+        if self.in_bb:
+            return fmt_bb(chips / self.t.bb)
+        return fmt_num(chips).replace(",", "")
+
+    def _parse_stack(self, text: str, exact=None) -> float:
+        """Stack box text -> chips.  A plain number is in the boxes' unit; 850k, 1.25m and 25bb always work.
+        exact: (text, chips) the box was filled with; while the text is unchanged those chips are used."""
+        if exact and exact[1] is not None and text.strip() == exact[0]:
+            return float(exact[1])
+        bb = self.t.bb
+        if self.in_bb and not has_unit(text):
+            return parse_num(text) * bb
+        return parse_num(text, bb)
+
+    def _put(self, key: str, chips):
+        """Fill a stack box from chips (None = blank) and remember the exact value."""
+        if chips is None or (key in ("fmin", "fmax") and not chips):
+            self.v[key].set("")
+            self._exact.pop(key, None)
+            return
+        txt = self._stack_text(chips)
+        self.v[key].set(txt)
+        self._exact[key] = (txt, chips)
+
+    def _check_stack(self, text: str, chips: float, where: str, errs: list):
+        if self.in_bb and not has_unit(text) and chips / self.t.bb > 5000:
+            errs.append(f"{where}: {text} big blinds looks like a chip count. Switch “Stacks in” to Chips, "
+                        f"or write it as {fmt_num(chips / self.t.bb / 1e3)}k")
+
+    def _unit_changed(self, _e=None):
+        new = self.v_unit.get()
+        if new == self._unit:
+            return
+        self.on_setup_changed()        # read the boxes in the old unit first
+        self._unit = new
+        self.load_model_into_ui()      # then write them back in the new one
+
+    def _stack_hint(self) -> str:
+        if self.in_bb:
+            return ("Stacks in big blinds: 25 or 12.5. Chips still work with k or m (850k, 1.25m). "
+                    "Changing the big blind keeps the stacks in big blinds.")
+        return "Stacks in chips: 1250000, 1.25m, 850k, or 25bb."
+
     # ---------------------------------------------------------- model <-> UI
     def load_model_into_ui(self):
         t = self.t
@@ -632,19 +708,24 @@ class App:
             if not v["preset"].get():
                 v["preset"].set(PRESETS[0])
             v["reentries"].set(fmt_num(t.reentries))
-            v["start"].set(fmt_num(t.starting_stack))
+            self._exact = {}
+            self._put("start", t.starting_stack)
             self.v_chips_auto.set(not t.total_chips_override)
-            v["chips"].set(fmt_num(t.total_chips))
+            self._put("chips", t.total_chips)
             v["buyin"].set(fmt_num(t.buy_in))
             v["fmode"].set("Enter every stack" if t.field_mode == "explicit" else "Generate from average stack")
-            v["fmin"].set(fmt_num(t.field_min) if t.field_min else "")
-            v["fmax"].set(fmt_num(t.field_max) if t.field_max else "")
+            self._put("fmin", t.field_min)
+            self._put("fmax", t.field_max)
             n = len(t.table)
             pos = t.positions()
             order = [pos.index(name) for name in position_names(n)] if 2 <= n <= 9 else list(range(n))
-            self._build_seat_rows([(t.table[i].name, fmt_num(t.table[i].stack).replace(",", "")) for i in order])
+            self._build_seat_rows([(t.table[i].name, self._stack_text(t.table[i].stack), t.table[i].stack)
+                                   for i in order])
             self._set_text(self.tx_pay, format_payouts(t.payouts))
-            self._set_text(self.tx_field, "\n".join(fmt_num(x).replace(",", "") for x in t.field_explicit))
+            field_txt = [self._stack_text(x) for x in t.field_explicit]
+            self._field_exact_list = (field_txt, list(t.field_explicit))
+            self._set_text(self.tx_field, "\n".join(field_txt))
+            self.l_stack_hint.configure(text=self._stack_hint())
         finally:
             self._loading = False
         self.model_changed()
@@ -681,11 +762,25 @@ class App:
         for key, label, attr, cast in (("entrants", "Entrants", "entrants", int), ("left", "Players left", "players_left", int),
                                        ("sb", "Small blind", "sb", float), ("bb", "Big blind", "bb", float),
                                        ("reentries", "Re-entries", "reentries", int),
-                                       ("start", "Starting stack", "starting_stack", float),
                                        ("buyin", "Buy-in", "buy_in", float)):
             x = num(key, label, cast)
             if x is not None:
                 setattr(t, attr, max(x, 0))
+        def stack(key, label, allow_blank=False):
+            s_ = v[key].get()
+            if allow_blank and not s_.strip():
+                return None
+            try:
+                x_ = self._parse_stack(s_, self._exact.get(key))
+            except ValueError:
+                errs.append(f"{label}: “{s_}” isn't a number")
+                return None
+            self._check_stack(s_, x_, label, errs)
+            return x_
+
+        x = stack("start", "Starting stack")   # stacks after the big blind: they can be in big blinds
+        if x is not None:
+            t.starting_stack = max(x, 0)
         x = num("ante", "Ante", float, bb=t.bb)  # after the big blind, so "1/8bb" works
         if x is not None:
             t.ante = max(x, 0)
@@ -693,10 +788,10 @@ class App:
         t.entrants = max(t.entrants, 2)
         t.players_left = max(t.players_left, 2)
         t.prize_pool_override = None if self.v_pool_auto.get() else num("pool", "Prize pool")
-        t.total_chips_override = None if self.v_chips_auto.get() else num("chips", "Total chips")
+        t.total_chips_override = None if self.v_chips_auto.get() else stack("chips", "Total chips")
         t.field_mode = "explicit" if v["fmode"].get() == "Enter every stack" else "generated"
-        t.field_min = num("fmin", "Smallest stack", allow_blank=True)
-        t.field_max = num("fmax", "Biggest stack", allow_blank=True)
+        t.field_min = stack("fmin", "Smallest stack", allow_blank=True)
+        t.field_max = stack("fmax", "Biggest stack", allow_blank=True)
 
         # players, entered in action order (first to act at the top)
         players = []
@@ -704,11 +799,12 @@ class App:
             name = r["name"].get().strip() or f"Player {k + 1}"
             txt = r["stack"].get().strip()
             try:
-                stack = parse_num(txt, t.bb)
+                chips = self._parse_stack(txt, r["exact"])
+                self._check_stack(txt, chips, r["pos"], errs)
             except ValueError:
                 errs.append(f"{r['pos']}: can't read the stack “{txt}”")
-                stack = 0.0
-            players.append(Player(name, stack))
+                chips = 0.0
+            players.append(Player(name, chips))
         if not errs or players:
             t.table = players
             n = len(players)
@@ -727,9 +823,12 @@ class App:
         # explicit field
         if t.field_mode == "explicit":
             vals = []
-            for tok in self.tx_field.get("1.0", "end").replace(";", " ").split():
+            toks = self.tx_field.get("1.0", "end").replace(";", " ").split()
+            ftxt, fchips = getattr(self, "_field_exact_list", ([], []))
+            same = toks == ftxt
+            for k, tok in enumerate(toks):
                 try:
-                    vals.append(parse_num(tok, t.bb))
+                    vals.append(fchips[k] if same else self._parse_stack(tok))
                 except ValueError:
                     errs.append(f"Rest of field: can't read “{tok}”")
                     break
@@ -748,13 +847,18 @@ class App:
             if self.v_pool_auto.get():
                 self.v["pool"].set(fmt_num(t.prize_pool))
             if self.v_chips_auto.get():
-                self.v["chips"].set(fmt_num(t.total_chips))
+                self._put("chips", t.total_chips)
+            self.l_stack_hint.configure(text=self._stack_hint())
+            self.l_total.configure(text="Total in play (bb)" if self.in_bb else "Total chips")
             self.e_pool.state(["disabled"] if self.v_pool_auto.get() else ["!disabled"])
             self.e_chips.state(["disabled"] if self.v_chips_auto.get() else ["!disabled"])
             for r in self.seat_rows:
                 try:
-                    x = parse_num(r["stack"].get(), t.bb)
-                    r["bb"].configure(text=f"{x / t.bb:.1f} bb" if t.bb else "")
+                    x = self._parse_stack(r["stack"].get(), r["exact"])
+                    if self.in_bb:
+                        r["bb"].configure(text=fmt_num(round(x)))
+                    else:
+                        r["bb"].configure(text=f"{x / t.bb:.1f} bb" if t.bb else "")
                 except ValueError:
                     r["bb"].configure(text="?")
             explicit = t.field_mode == "explicit"

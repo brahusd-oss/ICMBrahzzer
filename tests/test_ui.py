@@ -132,3 +132,51 @@ def test_training_dialog_runs_a_spot(tmp_path):
     assert dataset.stats(tmp_path)[0] == 2, d.log.get(0, "end")
     assert "Satellite" in d.log.get(0)
     root.destroy()
+
+
+def test_stacks_default_to_big_blinds_and_convert(tmp_path):
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display available")
+    root.withdraw()
+    from icmbrahzzer.ui.tk_app import App
+
+    app = App(root)
+    t = app.t
+    assert app.v_unit.get() == "Big blinds"
+    chips = [p.stack for p in t.table]
+    shown = [r["stack"].get() for r in app.seat_rows]
+    # the default chip counts are shown converted to big blinds (rows are in action order)
+    assert sorted(float(x) for x in shown) == pytest.approx(sorted(round(c / t.bb, 2) for c in chips), abs=0.01)
+    side = app.seat_rows[0]["bb"].cget("text")
+    assert side.replace(",", "").isdigit()          # the chip count is shown beside the bb box
+    # nothing is lost converting the default chips to big blinds and reading them back
+    app.on_setup_changed()
+    assert sorted(p.stack for p in app.t.table) == sorted(chips)
+    # a plain number is big blinds, k/m are chips
+    app.seat_rows[0]["stack"].set("12.5")
+    app.seat_rows[1]["stack"].set("850k")
+    app.on_setup_changed()
+    assert app.t.table[0].stack == pytest.approx(12.5 * t.bb)
+    assert app.t.table[1].stack == pytest.approx(850_000)
+    # changing the big blind keeps stacks in big blinds
+    app.v["bb"].set(str(t.bb * 2))
+    app.on_setup_changed()
+    bb = app.t.bb
+    assert app.t.table[0].stack == pytest.approx(12.5 * bb)  # still 12.5bb at the new big blind
+    # chip counts typed by mistake in bb mode are flagged
+    app.seat_rows[2]["stack"].set("1250000")
+    app.on_setup_changed()
+    assert "looks like a chip count" in app.l_status.cget("text")
+    app.seat_rows[2]["stack"].set("30")
+    app.on_setup_changed()
+    # switching to chips converts the boxes
+    app.v_unit.set("Chips")
+    app._unit_changed()
+    assert app.seat_rows[0]["stack"].get() == f"{12.5 * bb:.0f}"
+    assert app.seat_rows[2]["stack"].get() == f"{30 * bb:.0f}"
+    app.v_unit.set("Big blinds")
+    app._unit_changed()
+    assert app.seat_rows[0]["stack"].get() == "12.5"
+    root.destroy()
