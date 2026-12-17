@@ -116,6 +116,33 @@ def multiway_pots(solver) -> int:
     return sum(1 for tm in solver.tree.terms if len(tm.active) >= 4)
 
 
+def score(kinds: list[str], freq, ev, ci: int) -> tuple[float, int, str]:
+    """EV lost by playing action ``ci`` instead of the solver's strategy for this hand:
+    EV(solver mix) - EV(chosen).  Measuring against the mix (not the single best action)
+    keeps solver noise out: an action the solver plays often costs ~nothing, one it never
+    plays costs the full difference.  Returns (loss, solver's main action, mistake kind)."""
+    fr = np.asarray(freq, dtype=float)
+    ev = np.asarray(ev, dtype=float)
+    ok = ~np.isnan(ev)
+    if not ok[ci]:
+        return 0.0, int(np.argmax(fr)), ""
+    w = np.where(ok, fr, 0.0)
+    w = w / w.sum() if w.sum() > 0 else ok / ok.sum()
+    ev_mix = float(np.nansum(w * np.where(ok, ev, 0.0)))
+    loss = max(0.0, ev_mix - float(ev[ci]))
+    main = int(np.argmax(np.where(ok, fr, -1)))
+    fold = sum(fr[i] for i, k in enumerate(kinds) if k == "F")
+    kind = ""
+    if loss > 1e-12:
+        if kinds[ci] == "F" and fold < 0.5:
+            kind = "Too tight"
+        elif kinds[ci] != "F" and fold > 0.5:
+            kind = "Too loose"
+        else:
+            kind = "Wrong action / size"
+    return loss, main, kind
+
+
 def _bb_mult(x: float, nd=2) -> float:
     return round(x, nd)
 
@@ -353,17 +380,7 @@ def grade_hand(h: Hand, ctx: TourneyContext, opt: GradeOptions, stop=None) -> Ha
         ok = ~np.isnan(ev)
         if not ok.any():
             continue
-        best = int(np.nanargmax(np.where(ok, ev, -np.inf)))
-        loss = max(0.0, float(ev[best] - ev[ci])) if ok[ci] else 0.0
-        chosen_k, best_k = nd.kinds[ci], nd.kinds[best]
-        kind = ""
-        if loss > 1e-12:
-            if chosen_k == "F" and best_k != "F":
-                kind = "Too tight"
-            elif chosen_k != "F" and best_k == "F":
-                kind = "Too loose"
-            else:
-                kind = "Wrong action"
+        loss, best, kind = score(nd.kinds, fr, ev, ci)
         line = solver.tree.describe(nid)
         decisions.append(Decision(
             key=h.key, tournament=f"{h.site}:{h.tournament_id}", site=h.site, time=h.time, hand_id=h.hand_id,

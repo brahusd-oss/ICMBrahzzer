@@ -180,7 +180,7 @@ class LeakApp:
         self.t_groups = Tree(f, cols, [380, 75, 70, 120, 120, 90, 150], height=16)
         self.t_groups.pack(fill="both", expand=True)
         self.t_groups.tv.bind("<Double-1>", self.group_to_mistakes)
-        ttk.Label(f, text="EV lost: how much tournament equity the decisions gave away against the ICM solution, "
+        ttk.Label(f, text="EV lost: how much tournament equity the decisions gave away against the ICM solution (the solver's mix for that hand), "
                           "in buy-ins (1.00 = one buy-in) and in prize money. A mistake is a decision costing at "
                           f"least {report.MISTAKE_BUYINS * 100:g}% of a buy-in. Double-click a row to see its "
                           "mistakes.", style="Hint.TLabel", wraplength=1150, justify="left").pack(anchor="w",
@@ -316,9 +316,12 @@ class LeakApp:
             mark = "  ← you" if lab == d["chosen"] else ""
             evs = f"{ev:,.4f}" if ev is not None else "-"
             diff = f"  ({ev - best_ev:+.4f})" if ev is not None and ev < best_ev - 1e-9 else ""
+            if ev is not None and fr >= 0.05 and ev < best_ev - 1e-9:
+                diff += " ≈ solver noise" if fr >= 0.25 else ""
             lines.append(f"{lab:<16}{fr * 100:>15.1f}%{evs:>14}{diff}{mark}")
         lines += ["", f"EV lost: {money(d['ev_loss'])} = {d['loss_buyins'] * 100:.1f}% of a buy-in "
-                      f"({d['mistake_kind'] or 'no mistake'}). EV is your share of the prize money left."]
+                      f"({d['mistake_kind'] or 'no mistake'}), measured against the solver's mix for this hand. "
+                      "EV is your share of the prize money left."]
         self.tx_detail.delete("1.0", "end")
         self.tx_detail.insert("1.0", "\n".join(lines))
 
