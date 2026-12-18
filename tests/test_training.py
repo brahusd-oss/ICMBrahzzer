@@ -137,3 +137,21 @@ def test_pko_spots_have_bounties_and_stay_separate(tmp_path):
     m = dataset.read(sorted(tmp_path.glob("spot_*.npz"))[0])
     assert m["spot"]["ko"] == "pko" and len(m["spot"]["bounties_share"]) == m["spot"]["players"]
     assert m["extra"]["pko"]
+
+
+
+def test_parallel_spots_share_the_count_and_stop(tmp_path):
+    g = Generator(tmp_path, accuracy="Fast", threads=2, min_players=3, max_players=3, seed=9, parallel=2)
+    seen = []
+    g.run(spots=3, on_spot=lambda n, p, d: seen.append(p))
+    assert g.done == 3 and len([p for p in seen if p]) == 3
+    assert dataset.stats(tmp_path)[0] == 3 and g._threads_each() == 1
+    g2 = Generator(tmp_path / "b", accuracy="Normal", threads=2, min_players=8, max_players=9, seed=1, parallel=2)
+    import threading
+    th = threading.Thread(target=g2.run)
+    th.start()
+    import time
+    time.sleep(3)
+    g2.stop()
+    th.join(timeout=60)
+    assert not th.is_alive()

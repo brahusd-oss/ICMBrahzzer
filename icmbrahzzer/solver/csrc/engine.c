@@ -554,6 +554,14 @@ typedef struct {
     int *blk_off;       /* per terminal: offset into blk (or -1) */
     float *blk;         /* corrections: per multiway terminal k*169 + n values */
     int *blk_n;         /* refreshes so far per terminal */
+    int blk_every;      /* after the first 16 iterations: refresh corrections every Nth iteration */
+    /* multiway reuse: a 3-5 way pot's per-hand values given the others' ranges change slowly once
+     * ranges settle, so CFR passes may reuse them for a few iterations (reach weights stay fresh) */
+    int mw_every;       /* recompute every Nth iteration after the first 32 (1 = always) */
+    int mw_reuse;       /* set during CFR passes only */
+    float *mw_cache;    /* per multiway terminal: n*169 values + n fold values */
+    int *mw_iter;       /* per terminal and player: iteration the cached values are from (0 = none) */
+    size_t *mw_off;     /* per terminal: offset into mw_cache (multiway terminals only) */
     uint64_t seed;
     /* threads */
     int nthreads, nctx;
@@ -620,9 +628,16 @@ EXPORT void *sv_create(int n, int n_nodes, const int *type, const int *player, c
             } else S->blk_off[t] = -1;
         }
         S->blk = (float *)xcalloc(tot, sizeof(float));
+        size_t mw = 0;
+        S->mw_off = (size_t *)xcalloc(n_terms, sizeof(size_t));
+        for (int t = 0; t < n_terms; t++) if (S->blk_off[t] >= 0) { S->mw_off[t] = mw; mw += (size_t)n * NCLS + (size_t)n; }
+        S->mw_cache = (float *)xcalloc(mw > 0 ? mw : 1, sizeof(float));
+        S->mw_iter = (int *)xcalloc((size_t)n_terms * MAXP, sizeof(int));
     }
     S->blk_on = 1;
     S->blk_deals = 32;
+    S->blk_every = 4;
+    S->mw_every = 1;
     S->slot = (int *)xcalloc(n_nodes, sizeof(int));
     int slots = 0;
     for (int i = 0; i < n_nodes; i++) {
@@ -658,6 +673,12 @@ EXPORT void sv_set_multiway(void *p, int exact, int blockers, int deals) {
     S->blk_deals = deals > 0 ? deals : 32;
 }
 
+EXPORT void sv_set_speed(void *p, int blk_every, int mw_every) {
+    solver_t *S = (solver_t *)p;
+    S->blk_every = blk_every > 0 ? blk_every : 4;
+    S->mw_every = mw_every > 0 ? mw_every : 1;
+}
+
 EXPORT void sv_set_dcfr(void *p, double alpha, double beta, double gamma, int regret_norm) {
     solver_t *S = (solver_t *)p;
     S->dcfr_alpha = alpha; S->dcfr_beta = beta; S->dcfr_gamma = gamma;
@@ -671,7 +692,8 @@ EXPORT void sv_free(void *p) {
     if (!S) return;
     free(S->type); free(S->player); free(S->nact); free(S->child0); free(S->children); free(S->term);
     free(S->t_kind); free(S->t_k); free(S->t_act); free(S->t_ip); free(S->t_off); free(S->outv);
-    free(S->slot); free(S->subtree); free(S->frontier); free(S->blk_off); free(S->blk_n); free(S->blk); free(S->warm);
+    free(S->slot); free(S->subtree); free(S->frontier); free(S->blk_off); free(S->blk_n); free(S->blk);
+    free(S->mw_cache); free(S->mw_iter); free(S->mw_off); free(S->warm);
     for (int i = 0; i < S->nctx; i++) ctx_free(S->ctx[i]);
     for (int i = 0; i < S->cap_tasks; i++) { free(S->tasks[i].reach); free(S->tasks[i].out); }
     free(S->tasks); free(S->task_order);
@@ -1415,6 +1437,23 @@ static void eval_terminal_all(solver_t *S, ctx_t *X, int t, const float *reach, 
     }
     double *vals = X->mw_vals;
     double fold_ev[MAXP];
+    /* reuse this pot's recent per-hand values when every needed player has them */
+    float *mc = NULL;
+    int *mi = S->mw_iter + (size_t)t * MAXP;
+    if (S->mw_every > 1 && S->blk_off[t] >= 0) mc = S->mw_cache + S->mw_off[t];
+    if (mc && S->mw_reuse && S->iter > 32 && S->iter % S->mw_every != 0) {
+        int ok = 1;
+        for (int j = 0; j < n; j++) if (need[j] && mi[j] == 0) ok = 0;
+        if (ok) {
+            for (int j = 0; j < n; j++) {
+                if (!need[j]) continue;
+                if (isact[j]) for (int h = 0; h < NCLS; h++) out[j * NCLS + h] = mc[j * NCLS + h] * prod[j * NCLS + h];
+                else { double e = mc[(size_t)n * NCLS + j];
+                       for (int h = 0; h < NCLS; h++) out[j * NCLS + h] = e * prod[j * NCLS + h]; }
+            }
+            return;
+        }
+    }
     if (k <= EXK && S->exact_mw) {
         multiway_exact(S, X, t, reach, need, vals, fold_ev, samples);
         int off = S->blk_off[t];
@@ -1440,6 +1479,14 @@ static void eval_terminal_all(solver_t *S, ctx_t *X, int t, const float *reach, 
             for (int j = 0; j < n; j++) fold_ev[j] += cf[j];
         }
     } else multiway_all(S, X, t, reach, need, vals, fold_ev, samples * 4);
+    if (mc && S->mw_reuse) {
+        for (int j = 0; j < n; j++) {
+            if (!need[j]) continue;
+            if (isact[j]) for (int h = 0; h < NCLS; h++) mc[j * NCLS + h] = (float)vals[j * NCLS + h];
+            mc[(size_t)n * NCLS + j] = (float)fold_ev[j];
+            mi[j] = S->iter;
+        }
+    }
     for (int j = 0; j < n; j++) {
         if (!need[j]) continue;
         if (isact[j]) for (int h = 0; h < NCLS; h++) out[j * NCLS + h] = vals[j * NCLS + h] * prod[j * NCLS + h];
@@ -1704,10 +1751,12 @@ EXPORT int sv_run(void *ptr, int iters, volatile int *stop) {
         S->iter++;
         double t = S->iter;
         discount_all(S, S->iter);
-        S->blk_refresh = S->iter <= 16 || S->iter % 4 == 0;
+        S->blk_refresh = S->iter <= 16 || S->iter % (S->iter <= 128 ? 4 : S->blk_every) == 0;
+        S->mw_reuse = 1;
         for (int i = 0; i < n * NCLS; i++) reach[i] = 1.0f;
         run_pass(S, reach, need, out, 0, pow(t, S->dcfr_gamma), S->samples);
         S->blk_refresh = 0;
+        S->mw_reuse = 0;
         if (S->iter % 64 == 0) {
             float mx = 0;
             for (size_t i = 0; i < (size_t)S->n_slots * NCLS; i++) if (S->ssum[i] > mx) mx = S->ssum[i];

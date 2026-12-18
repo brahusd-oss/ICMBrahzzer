@@ -80,7 +80,11 @@ class TrainingDialog(tk.Toplevel):
         cf.grid(row=4, column=1, columnspan=3, sticky="w", padx=6, pady=(6, 0))
         self.v_threads = tk.StringVar(value="0")
         ttk.Spinbox(cf, from_=0, to=64, width=4, textvariable=self.v_threads).pack(side="left")
-        ttk.Label(cf, text="0 = all. Use fewer (e.g. 6 of 8) to run cooler and keep the PC responsive.",
+        ttk.Label(cf, text="0 = all", style="Hint.TLabel").pack(side="left", padx=(4, 12))
+        ttk.Label(cf, text="Spots at once").pack(side="left")
+        self.v_parallel = tk.StringVar(value="1")
+        ttk.Spinbox(cf, from_=1, to=8, width=3, textvariable=self.v_parallel).pack(side="left", padx=(4, 0))
+        ttk.Label(cf, text="(they share the cores; 2 is often faster on 8+ core CPUs)",
                   style="Hint.TLabel").pack(side="left", padx=(6, 0))
         ttk.Label(f, text="Stop after").grid(row=5, column=0, sticky="w", pady=(6, 0))
         sf = ttk.Frame(f)
@@ -143,6 +147,7 @@ class TrainingDialog(tk.Toplevel):
             lo, hi = int(self.v_min.get()), int(self.v_max.get())
             spots = int(self.v_spots.get()) if self.v_spots.get().strip() else None
             threads = int(self.v_threads.get() or 0)
+            parallel = max(1, int(self.v_parallel.get() or 1))
         except ValueError:
             messagebox.showwarning("Training data", "Check the numbers.", parent=self)
             return
@@ -155,7 +160,7 @@ class TrainingDialog(tk.Toplevel):
             messagebox.showwarning("Training data", "Tick at least one stage.", parent=self)
             return
         self.gen = Generator(Path(self.v_dir.get()), self.v_acc.get(), threads, lo, hi, stages=stages,
-                             satellite=sat, pko=mode == "pko")
+                             satellite=sat, pko=mode == "pko", parallel=parallel)
         self.t0 = time.perf_counter()
         self.b_start.configure(state="disabled")
         self.b_stop.configure(state="normal")

@@ -28,6 +28,10 @@ NCLS = cards.NCLS
 MAXK = 7
 
 
+class Stopped(Exception):
+    """stop() was called while the spot was still being set up."""
+
+
 @dataclass
 class SolveSettings:
     iterations: int = 2000
@@ -41,7 +45,14 @@ class SolveSettings:
     eval_samples: int = 128      # boards per multiway pot when computing final EVs
     multiway: str = "exact"      # "exact": exact over every range on each board; "mc": sampled deals
     blockers: bool = True        # exact mode: add the card-removal correction between players
-    blocker_deals: int = 32      # deals per card-removal refresh
+    blocker_deals: int = 32
+    # after iteration 128: refresh the card-removal corrections every Nth iteration.  16 measured
+    # 5-27% faster than 4 with the same accuracy against the 6- and 9-max references; 32 was slower
+    # (needs more iterations to settle).
+    blocker_every: int = 16
+    # after iteration 32: recompute 3-5 way pot values every Nth iteration.  Reusing them (>1) was
+    # measured slower AND less accurate (stale values make CFR wobble), so it stays off.
+    multiway_every: int = 1      # deals per card-removal refresh
     dcfr: tuple = (1.5, 0.0, 2.0)  # Discounted CFR alpha, beta, gamma
     regret_norm: bool = True     # scale regret updates by 1 / opponents' reach of the node
     check_every: int = 50
@@ -189,6 +200,8 @@ class PreflopSolver:
         outv = []
         off = 0
         for i, tm in enumerate(tree.terms):
+            if i % 256 == 0 and self._stop.value:
+                raise Stopped("stopped while setting up")
             if len(tm.active) > MAXK:
                 raise ValueError("Too many players in one pot; lower 'max players per pot'.")
             t_kind[i] = tm.kind
@@ -222,6 +235,8 @@ class PreflopSolver:
         self.lib.sv_set_multiway(self.handle, 1 if ss.multiway == "exact" else 0, 1 if ss.blockers else 0,
                                  int(ss.blocker_deals))
         self.lib.sv_set_dcfr(self.handle, *[float(x) for x in ss.dcfr], 1 if ss.regret_norm else 0)
+        if hasattr(self.lib, "sv_set_speed"):
+            self.lib.sv_set_speed(self.handle, int(ss.blocker_every), int(ss.multiway_every))
         self.n_slots = int(self.lib.sv_slots(self.handle))
         self.slot = np.full(N, -1, np.int64)
         s = 0

@@ -82,6 +82,7 @@ def _bind(lib):
         "sv_create": (vp, [i, i, ip, ip, ip, ip, i, ip, ip, i, ip, ip, ip, ip, ip, i, d, i, u64]),
         "sv_slots": (C.c_size_t, [vp]),
         "sv_set_multiway": (None, [vp, i, i, i]),
+        "sv_set_speed": (None, [vp, i, i]),
         "sv_set_dcfr": (None, [vp, C.c_double, C.c_double, C.c_double, i]),
         "sv_free": (None, [vp]),
         "sv_set_lock": (None, [vp, i, f, ub]),

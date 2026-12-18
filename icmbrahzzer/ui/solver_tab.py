@@ -15,7 +15,7 @@ from tkinter import messagebox, ttk
 import numpy as np
 
 from ..solver import cards
-from ..solver.solve import ACCURACY, PreflopSolver, SolveSettings
+from ..solver.solve import Stopped, ACCURACY, PreflopSolver, SolveSettings
 from ..solver.tree import PRESETS as TREE_PRESETS, TreeSettings, TreeTooBig, preset_settings
 
 FOLD_COL = "#7aa6e0"
@@ -907,6 +907,8 @@ class SolverTab(ttk.Frame):
         lib = self.library() if ss.library else None
         locks_changed = self.dirty_locks
 
+        self._pending = solver if rebuild else None
+
         def work():
             try:
                 if rebuild:
@@ -934,6 +936,8 @@ class SolverTab(ttk.Frame):
                 self.q.put(("done", res))
             except TreeTooBig as exc:
                 self.q.put(("error", str(exc)))
+            except Stopped:
+                self.q.put(("error", "Stopped while setting up the tree."))
             except Exception as exc:  # pragma: no cover - shown to the user
                 self.q.put(("error", f"{type(exc).__name__}: {exc}"))
 
@@ -942,6 +946,9 @@ class SolverTab(ttk.Frame):
     def stop(self):
         if self.solver is not None:
             self.solver.stop()
+        pending = getattr(self, "_pending", None)
+        if pending is not None and pending is not self.solver:
+            pending.stop()
 
     def _poll(self):
         try:
